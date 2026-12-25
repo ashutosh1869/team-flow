@@ -1,0 +1,162 @@
+TEAMFLOW — PHASE 1 NOTES
+Backend Foundation & Architecture
+
+PURPOSE
+Build a clean, modular FastAPI backend foundation that can support TeamFlow's future features. Phase 1 focuses on structure and engineering practices, not database persistence or full business functionality.
+
+1. PHASE 1 SCOPE
+Expected foundation:
+- Running FastAPI application and versioned modular routes.
+- Pydantic request/response schemas.
+- Reusable dependencies.
+- Separation of API routes and service logic.
+- Environment-based configuration.
+- Consistent custom application error handling.
+- OpenAPI/Swagger documentation.
+- Initial automated tests using Pytest.
+
+Not included yet: PostgreSQL, SQLAlchemy models, Alembic migrations, authentication, persisted teams/projects/tasks, or GenAI features.
+
+2. PROJECT STRUCTURE
+
+team-flow/
+├── app/
+│   ├── main.py                 # FastAPI app, router and exception-handler registration
+│   ├── api/
+│   │   ├── router.py           # Combines API routers
+│   │   ├── deps.py             # Shared dependencies
+│   │   └── v1/
+│   │       ├── health.py       # Health endpoint
+│   │       └── demo.py         # Temporary demo endpoints
+│   ├── core/
+│   │   ├── config.py           # Application settings
+│   │   └── exceptions.py       # Custom application exception
+│   ├── schemas/
+│   │   └── demo.py             # Pydantic demo schemas
+│   └── services/
+│       └── demo.py             # Demo use-case logic
+├── tests/
+│   └── test_api.py             # Initial API tests
+├── .env                        # Local settings; do not commit
+├── .env.example                # Example configuration; safe to commit
+├── .gitignore
+├── requirements.txt
+└── README.md
+
+3. REQUEST FLOW & ARCHITECTURE
+
+Normal request:
+Client → Uvicorn (ASGI server) → FastAPI app → API router → endpoint → service (when needed) → response.
+
+Responsibilities:
+- main.py: application setup and global registration.
+- api/: HTTP endpoints, routing and request coordination.
+- schemas/: input validation and response structure.
+- services/: business/use-case logic, independent of HTTP details.
+- core/: shared configuration and application infrastructure.
+- tests/: automated checks of expected behaviour.
+
+The API prefix is /api/v1. A Python filename does not automatically become a URL segment. For example, demo.py with a local route /tasks produces /api/v1/tasks unless a /demo router prefix is explicitly added.
+
+4. IMPORTANT CONCEPTS
+
+FastAPI lifecycle
+- FastAPI() creates the application instance.
+- Uvicorn runs the ASGI application and receives HTTP traffic.
+- FastAPI matches requests to registered routes and returns responses.
+
+APIRouter
+- Groups related endpoints into separate modules.
+- include_router() combines routers.
+- Prefixes build URL paths; tags group endpoints in documentation.
+
+Pydantic
+- BaseModel defines data structures.
+- Field adds constraints such as min_length and max_length.
+- Literal restricts a value to a defined set.
+- Request schemas describe accepted input; response_model describes output.
+- FastAPI validates incoming request data and normally returns 422 for invalid input.
+
+Dependency injection
+- Depends() tells FastAPI to resolve a dependency and provide its return value to an endpoint.
+- A dependency is a callable/provider, not necessarily the resource itself.
+- Dependencies can later provide settings, database sessions, current users and permissions.
+- Dependencies can be overridden in tests.
+
+Route/service separation
+- Routes handle HTTP concerns: paths, request parameters, status codes and responses.
+- Services handle application use cases and business rules.
+- A Pydantic type annotation on a service parameter communicates the expected type; it does not itself trigger FastAPI request validation.
+
+Configuration
+- Pydantic Settings reads configuration from environment variables and the configured .env file.
+- Class defaults are fallbacks.
+- .env is local/private and must be ignored by Git; .env.example documents variable names and example values.
+- get_settings() uses lru_cache to avoid repeatedly creating settings.
+
+Exception handling
+- AppException is a custom Python exception carrying message and status_code.
+- raise triggers the exception.
+- @app.exception_handler(AppException) registers a central handler.
+- FastAPI supplies the Request and raised exception objects to the handler.
+- JSONResponse converts the exception into an HTTP response.
+- success=False is hardcoded because this handler only handles failures; message and status code come from the raised exception.
+- This custom handler does not automatically handle every error type. Validation errors and HTTPException have their own handling unless explicitly customized.
+
+API documentation
+- OpenAPI is the machine-readable API specification.
+- Swagger UI and ReDoc display the API documentation.
+- /docs: Swagger UI; /redoc: ReDoc; /openapi.json: raw OpenAPI specification.
+- tags group endpoints; summary and description explain individual endpoints.
+- FastAPI derives request/response documentation from schemas and route declarations.
+
+Testing
+- Pytest discovers test functions beginning with test_.
+- TestClient sends requests to the FastAPI app without separately starting Uvicorn.
+- assert checks expected results.
+- Initial tests cover health success, task creation, invalid task input (422) and custom exception handling (400).
+
+5. DEMO ENDPOINTS
+
+With the current router prefix and demo routes:
+- GET /api/v1/health — health status.
+- GET /api/v1/hello — simple demo response.
+- GET /api/v1/info — dependency-provided app information.
+- POST /api/v1/tasks — validates TaskCreate and delegates to the demo service; returns TaskResponse with status 201.
+- GET /api/v1/error — deliberately raises AppException to demonstrate the custom handler.
+
+The task service currently returns a demonstration response; it does not save anything to a database.
+
+6. USEFUL COMMANDS
+
+Activate virtual environment (PowerShell):
+.\.venv\Scripts\Activate.ps1
+
+Run backend:
+uvicorn app.main:app --reload
+
+Run tests:
+pytest -v
+
+Inspect loaded settings:
+python -c "from app.core.config import get_settings; print(get_settings().model_dump())"
+
+Check Git status:
+git status
+
+7. PHASE 1 CHECKPOINT
+
+Phase 1 learning topics: covered.
+Expected implementation: modular app, routes, schemas, dependencies, service separation, settings, custom errors, docs and initial tests.
+
+Before relying on the backend as verified, confirm locally:
+- Application starts without errors.
+- All listed endpoints return expected responses.
+- .env values load correctly.
+- Invalid task input returns 422.
+- Custom demo exception returns 400 with the standard error body.
+- Swagger/ReDoc load.
+- pytest -v passes.
+- .env is not staged for commit.
+
+Phase 1 establishes the backend foundation. Phase 2 introduces PostgreSQL, SQLAlchemy, database sessions, models and migrations. Keep those concerns separate.
