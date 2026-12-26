@@ -1,17 +1,18 @@
 from datetime import datetime
 from sqlalchemy import DateTime,String,func
-from sqlalchemy.orm import Mapped,mapped_column
+from sqlalchemy.orm import Mapped,mapped_column,relationship
 
 from app.db.base import Base
+from sqlalchemy import Boolean
 
-class user(Base):
+class User(Base):
     __tablename__= "users"
     id:Mapped[int]=mapped_column(
         primary_key=True,
         index=True
     )
-    name:Mapped[str]=mapped_column(
-        String(100),
+    full_name:Mapped[str]=mapped_column(
+        String(150),
         nullable=False
     )
     email:Mapped[str]=mapped_column(
@@ -25,4 +26,30 @@ class user(Base):
         server_default=func.now(),
         nullable=False
     )
-    
+
+    hashed_password: Mapped[str] = mapped_column(
+    String(255),
+    nullable=False
+    )
+
+    is_active: Mapped[bool] = mapped_column(
+    Boolean,
+    default=True,
+    nullable=False
+    )
+
+    #ORM relationship
+    team_memberships: Mapped[list["TeamMembership"]]=relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True
+    )
+    comments: Mapped[list["Comment"]] = relationship(
+    back_populates="author"
+    )
+    activities: Mapped[list["Activity"]] = relationship(
+    back_populates="user"
+    )
+    assigned_tasks: Mapped[list["Task"]] = relationship(
+    back_populates="assignee"
+    )

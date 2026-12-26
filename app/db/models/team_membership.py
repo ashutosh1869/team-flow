@@ -7,18 +7,18 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column,relationship
 
 from app.db.base import Base
 
 
 class TeamMembership(Base):
     __tablename__="team_memberships"
-    __table__args__=(
-        UniqueConstraint()
+    __table_args__= (
+        UniqueConstraint(
         "user_id",
         "team_id",
-        name="uq_user_team_membership".
+        name="uq_user_team_membership"),
     )
 
     id:Mapped[int]=mapped_column(primary_key=True)
@@ -40,3 +40,12 @@ class TeamMembership(Base):
         server_default=func.now(),
         nullable=False,
     )
+
+
+    #ORM relationships
+    user:Mapped["User"]=relationship(
+        back_populates = "team_memberships"
+    )
+    team:Mapped["Team"]=relationship(
+            back_populates = "team_memberships"
+        )
