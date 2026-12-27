@@ -5,3 +5,4 @@ from app.db.models.project import Project
 from app.db.models.task import Task
 from app.db.models.comment import Comment
 from app.db.models.activity import Activity
+from app.db.models.refresh_token import RefreshToken

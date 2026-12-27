@@ -1,5 +1,5 @@
 from datetime import datetime
-from sqlalchemy import DateTime,String,func
+from sqlalchemy import DateTime,String,func,true
 from sqlalchemy.orm import Mapped,mapped_column,relationship
 
 from app.db.base import Base
@@ -35,7 +35,14 @@ class User(Base):
     is_active: Mapped[bool] = mapped_column(
     Boolean,
     default=True,
+    server_default=true(),
     nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
+        nullable=False,
     )
 
     #ORM relationship
