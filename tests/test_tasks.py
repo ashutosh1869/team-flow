@@ -1,0 +1,1521 @@
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app.db.models import Task,User
+from app.db.session import SessionLocal
+
+# Reuse the authentication, team, membership, project, and cleanup helpers
+# already established in tests/test_projects.py.
+from tests.test_projects import (
+    add_test_member,
+    cleanup_test_data,
+    client,
+    create_project_request,
+    create_test_team,
+    create_test_user_and_login,
+)
+
+
+TASK_PAYLOAD = {
+    "title": "Build authentication screen",
+    "description": "Implement login and registration UI",
+    "status": "TODO",
+    "priority": "HIGH",
+    "due_date": "2027-02-10",
+}
+
+
+def create_project_for_test(owner_token: str, team_id: int) -> int:
+    response = create_project_request(owner_token, team_id)
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+def create_task_request(
+    token: str,
+    project_id: int,
+    payload: dict | None = None,
+):
+    return client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        headers={"Authorization": f"Bearer {token}"},
+        json=TASK_PAYLOAD if payload is None else payload,
+    )
+
+def update_task_request(
+    token: str,
+    project_id: int,
+    task_id: int,
+    payload: dict,
+):
+    return client.patch(
+        f"/api/v1/projects/{project_id}/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {token}"},
+        json=payload,
+    )
+
+def setup_project():
+    owner_email, owner_token = create_test_user_and_login()
+    team_id = create_test_team(owner_token)
+    project_id = create_project_for_test(owner_token, team_id)
+
+    return owner_email, owner_token, team_id, project_id
+
+
+def test_owner_can_create_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = create_task_request(owner_token, project_id)
+
+        assert response.status_code == 201, response.text
+        data = response.json()
+
+        assert data["title"] == TASK_PAYLOAD["title"]
+        assert data["description"] == TASK_PAYLOAD["description"]
+        assert data["status"] == "TODO"
+        assert data["priority"] == "HIGH"
+        assert data["due_date"] == "2027-02-10"
+        assert data["project_id"] == project_id
+        assert data["assignee_id"] is None
+        assert data["id"] is not None
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_admin_can_create_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    admin_email, admin_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, admin_email, role="ADMIN")
+
+        response = create_task_request(admin_token, project_id)
+
+        assert response.status_code == 201, response.text
+        assert response.json()["project_id"] == project_id
+    finally:
+        cleanup_test_data([owner_email, admin_email], [team_id])
+
+
+def test_member_can_create_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+
+        response = create_task_request(member_token, project_id)
+
+        assert response.status_code == 201, response.text
+        assert response.json()["project_id"] == project_id
+    finally:
+        cleanup_test_data([owner_email, member_email], [team_id])
+
+
+def test_non_member_cannot_create_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        response = create_task_request(outsider_token, project_id)
+
+        assert response.status_code == 404
+    finally:
+        cleanup_test_data([owner_email, outsider_email], [team_id])
+
+
+def test_task_creation_for_nonexistent_project_returns_404():
+    owner_email, owner_token = create_test_user_and_login()
+
+    try:
+        response = create_task_request(owner_token, 999999999)
+
+        assert response.status_code == 404
+    finally:
+        cleanup_test_data([owner_email], [])
+
+
+def test_cannot_create_task_in_archived_project():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        archive_response = client.post(
+            f"/api/v1/teams/{team_id}/projects/{project_id}/archive",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert archive_response.status_code == 200, archive_response.text
+
+        response = create_task_request(owner_token, project_id)
+
+        assert response.status_code == 409
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize("invalid_status", ["IN_REVIEW", "CANCELLED", "todo", ""])
+def test_invalid_task_status_returns_422(invalid_status):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        payload = {**TASK_PAYLOAD, "status": invalid_status}
+        response = create_task_request(owner_token, project_id, payload)
+
+        assert response.status_code == 422
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize("invalid_priority", ["NORMAL", "CRITICAL", "high", ""])
+def test_invalid_task_priority_returns_422(invalid_priority):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        payload = {**TASK_PAYLOAD, "priority": invalid_priority}
+        response = create_task_request(owner_token, project_id, payload)
+
+        assert response.status_code == 422
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize("invalid_title", ["", "A"])
+def test_invalid_task_title_returns_422(invalid_title):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        payload = {**TASK_PAYLOAD, "title": invalid_title}
+        response = create_task_request(owner_token, project_id, payload)
+
+        assert response.status_code == 422
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_unauthenticated_user_cannot_create_task():
+    # A valid project is created first so this test specifically checks auth.
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = client.post(
+            f"/api/v1/projects/{project_id}/tasks",
+            json=TASK_PAYLOAD,
+        )
+
+        assert response.status_code == 401
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_created_task_is_persisted_in_database():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    task_id = None
+
+    try:
+        response = create_task_request(owner_token, project_id)
+        assert response.status_code == 201, response.text
+        task_id = response.json()["id"]
+
+        with SessionLocal() as db:
+            saved_task = db.scalar(
+                select(Task).where(Task.id == task_id)
+            )
+
+            assert saved_task is not None
+            assert saved_task.title == TASK_PAYLOAD["title"]
+            assert saved_task.project_id == project_id
+            assert saved_task.status == "TODO"
+            assert saved_task.priority == "HIGH"
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+
+# ============================================================
+# PHASE 5 — CHAPTER 5: TASK LISTING AND RETRIEVAL
+# ============================================================
+
+
+def test_owner_can_list_project_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        first_task = create_task_request(owner_token, project_id)
+        second_task = create_task_request(
+            owner_token,
+            project_id,
+            {**TASK_PAYLOAD, "title": "Build dashboard"},
+        )
+
+        assert first_task.status_code == 201
+        assert second_task.status_code == 201
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        tasks = response.json()
+        assert len(tasks) == 2
+        assert all(task["project_id"] == project_id for task in tasks)
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_admin_can_list_project_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    admin_email, admin_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, admin_email, role="ADMIN")
+
+        create_task_request(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks",
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert len(response.json()) == 1
+
+    finally:
+        cleanup_test_data([owner_email, admin_email], [team_id])
+
+
+def test_member_can_list_project_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+
+        create_task_request(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks",
+            headers={"Authorization": f"Bearer {member_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert len(response.json()) == 1
+
+    finally:
+        cleanup_test_data([owner_email, member_email], [team_id])
+
+
+def test_empty_project_returns_empty_task_list():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        assert response.json() == []
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_non_member_cannot_list_project_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks",
+            headers={"Authorization": f"Bearer {outsider_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email, outsider_email], [team_id])
+
+
+def test_listing_tasks_for_nonexistent_project_returns_404():
+    owner_email, owner_token = create_test_user_and_login()
+
+    try:
+        response = client.get(
+            "/api/v1/projects/999999999/tasks",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email], [])
+
+
+def test_unauthenticated_user_cannot_list_project_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+        )
+
+        assert response.status_code == 401
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_owner_can_retrieve_project_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+        assert data["id"] == task_id
+        assert data["project_id"] == project_id
+        assert data["title"] == TASK_PAYLOAD["title"]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_member_can_retrieve_project_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {member_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == task_id
+
+    finally:
+        cleanup_test_data([owner_email, member_email], [team_id])
+
+
+def test_non_member_cannot_retrieve_project_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {outsider_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email, outsider_email], [team_id])
+
+
+def test_retrieving_nonexistent_task_returns_404():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/999999999",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_cannot_retrieve_task_from_another_project():
+    owner_email, owner_token, team_id, first_project_id = setup_project()
+
+    try:
+        second_project_id = create_project_for_test(
+            owner_token,
+            team_id,
+        )
+
+        create_response = create_task_request(
+            owner_token,
+            second_project_id,
+        )
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        # Request a task belonging to project B through project A.
+        response = client.get(
+            f"/api/v1/projects/{first_project_id}/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_unauthenticated_user_cannot_retrieve_project_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}"
+        )
+
+        assert response.status_code == 401
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+
+# ============================================================
+# PHASE 5 — CHAPTER 6: TASK UPDATES
+# ============================================================
+
+
+def test_owner_can_update_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"title": "Updated login screen"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["title"] == "Updated login screen"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_member_can_update_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            member_token,
+            project_id,
+            task_id,
+            {"priority": "URGENT"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["priority"] == "URGENT"
+
+    finally:
+        cleanup_test_data([owner_email, member_email], [team_id])
+
+
+def test_partial_update_preserves_other_fields():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"priority": "LOW"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["priority"] == "LOW"
+        assert data["title"] == TASK_PAYLOAD["title"]
+        assert data["description"] == TASK_PAYLOAD["description"]
+        assert data["status"] == "TODO"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_can_clear_optional_task_fields():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {
+                "description": None,
+                "due_date": None,
+            },
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+        assert data["description"] is None
+        assert data["due_date"] is None
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize(
+    "invalid_status",
+    ["IN_REVIEW", "CANCELLED", "todo", ""],
+)
+def test_invalid_updated_status_returns_422(invalid_status):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"status": invalid_status},
+        )
+
+        assert response.status_code == 422
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize(
+    "invalid_priority",
+    ["NORMAL", "CRITICAL", "high", ""],
+)
+def test_invalid_updated_priority_returns_422(invalid_priority):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"priority": invalid_priority},
+        )
+
+        assert response.status_code == 422
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize(
+    "invalid_payload",
+    [
+        {"title": None},
+        {"status": None},
+        {"priority": None},
+        {"title": ""},
+        {"title": "A"},
+        {},
+    ],
+)
+def test_invalid_or_empty_task_update_returns_422(invalid_payload):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            invalid_payload,
+        )
+
+        assert response.status_code == 422
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_non_member_cannot_update_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            outsider_token,
+            project_id,
+            task_id,
+            {"priority": "HIGH"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email, outsider_email], [team_id])
+
+
+def test_cannot_update_task_from_another_project():
+    owner_email, owner_token, team_id, first_project_id = setup_project()
+
+    try:
+        second_project_id = create_project_for_test(
+            owner_token,
+            team_id,
+        )
+
+        create_response = create_task_request(
+            owner_token,
+            second_project_id,
+        )
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            first_project_id,
+            task_id,
+            {"priority": "HIGH"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_cannot_update_task_in_archived_project():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        archive_response = client.post(
+            f"/api/v1/teams/{team_id}/projects/{project_id}/archive",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert archive_response.status_code == 200
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"priority": "HIGH"},
+        )
+
+        assert response.status_code == 409
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_unauthenticated_user_cannot_update_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
+
+        task_id = create_response.json()["id"]
+
+        response = client.patch(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}",
+            json={"priority": "HIGH"},
+        )
+
+        assert response.status_code == 401
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def get_user_id(email: str) -> int:
+    with SessionLocal() as db:
+        user = db.scalar(
+            select(User).where(User.email == email)
+        )
+        assert user is not None
+        return user.id
+
+
+# ============================================================
+# PHASE 5 — CHAPTER 7: TASK ASSIGNMENT AND DUE-DATE RULES
+# ============================================================
+
+
+# -------------------------
+# TASK ASSIGNMENT TESTS
+# -------------------------
+
+
+def test_owner_can_assign_task_to_team_member():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+
+        member_id = get_user_id(member_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["assignee_id"] == member_id
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+def test_member_can_assign_task_to_another_team_member():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member1_email, member1_token = create_test_user_and_login()
+    member2_email, member2_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member1_email, role="MEMBER")
+        add_test_member(owner_token, team_id, member2_email, role="MEMBER")
+
+        member2_id = get_user_id(member2_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            member1_token,
+            project_id,
+            task_id,
+            {"assignee_id": member2_id},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["assignee_id"] == member2_id
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member1_email, member2_email],
+            [team_id],
+        )
+
+
+def test_cannot_assign_task_to_user_outside_project_team():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        outsider_id = get_user_id(outsider_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": outsider_id},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email],
+            [team_id],
+        )
+
+
+def test_cannot_assign_task_to_nonexistent_user():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": 999999999},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_can_change_task_assignee():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    first_email, first_token = create_test_user_and_login()
+    second_email, second_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, first_email, role="MEMBER")
+        add_test_member(owner_token, team_id, second_email, role="MEMBER")
+
+        first_id = get_user_id(first_email)
+        second_id = get_user_id(second_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        first_assignment = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": first_id},
+        )
+
+        assert first_assignment.status_code == 200, first_assignment.text
+        assert first_assignment.json()["assignee_id"] == first_id
+
+        second_assignment = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": second_id},
+        )
+
+        assert second_assignment.status_code == 200, second_assignment.text
+        assert second_assignment.json()["assignee_id"] == second_id
+
+    finally:
+        cleanup_test_data(
+            [owner_email, first_email, second_email],
+            [team_id],
+        )
+
+
+def test_can_unassign_task_by_setting_assignee_to_null():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+        member_id = get_user_id(member_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        assignment = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+
+        assert assignment.status_code == 200, assignment.text
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": None},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["assignee_id"] is None
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+def test_omitting_assignee_id_preserves_existing_assignee():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+        member_id = get_user_id(member_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        assignment = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+
+        assert assignment.status_code == 200, assignment.text
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"priority": "URGENT"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["assignee_id"] == member_id
+        assert response.json()["priority"] == "URGENT"
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+def test_non_member_cannot_assign_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+        member_id = get_user_id(member_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            outsider_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+
+        assert response.status_code == 404, response.text
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email, member_email],
+            [team_id],
+        )
+
+
+def test_cannot_assign_task_in_archived_project():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+        member_id = get_user_id(member_email)
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        archive_response = client.post(
+            f"/api/v1/teams/{team_id}/projects/{project_id}/archive",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+        assert archive_response.status_code == 200, archive_response.text
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+
+        assert response.status_code == 409, response.text
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+# -------------------------
+# TASK DUE-DATE TESTS
+# -------------------------
+
+
+def test_can_set_task_due_date_within_project_date_range():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(
+            owner_token,
+            project_id,
+            {**TASK_PAYLOAD, "due_date": None},
+        )
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"due_date": "2027-02-10"},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["due_date"] == "2027-02-10"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_cannot_set_task_due_date_before_project_start_date():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(
+            owner_token,
+            project_id,
+            {**TASK_PAYLOAD, "due_date": None},
+        )
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"due_date": "2026-12-31"},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_cannot_set_task_due_date_after_project_due_date():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(
+            owner_token,
+            project_id,
+            {**TASK_PAYLOAD, "due_date": None},
+        )
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"due_date": "2027-02-16"},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_can_clear_task_due_date():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"due_date": None},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["due_date"] is None
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_past_due_date_is_allowed_when_within_project_date_range():
+    owner_email, owner_token = create_test_user_and_login()
+    team_id = create_test_team(owner_token)
+
+    try:
+        # Create a historical project so its valid task dates are in the past.
+        project_response = create_project_request(
+            owner_token,
+            team_id,
+            {
+                "name": "Historical Project",
+                "description": "Testing overdue tasks",
+                "start_date": "2026-01-01",
+                "due_date": "2026-02-15",
+            },
+        )
+
+        assert project_response.status_code == 201, project_response.text
+        project_id = project_response.json()["id"]
+
+        response = create_task_request(
+            owner_token,
+            project_id,
+            {**TASK_PAYLOAD, "due_date": "2026-02-10"},
+        )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["due_date"] == "2026-02-10"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize(
+    "invalid_due_date",
+    ["not-a-date", "2027-13-01", "2027-02-30"],
+)
+def test_invalid_task_due_date_format_returns_422(invalid_due_date):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = create_task_request(
+            owner_token,
+            project_id,
+            {**TASK_PAYLOAD, "due_date": invalid_due_date},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+def delete_task_request(
+    token: str,
+    project_id: int,
+    task_id: int,
+):
+    return client.delete(
+        f"/api/v1/projects/{project_id}/tasks/{task_id}",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+
+# ============================================================
+# PHASE 5 — CHAPTER 8: TASK DELETION
+# ============================================================
+
+
+def test_owner_can_delete_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = delete_task_request(
+            owner_token,
+            project_id,
+            task_id,
+        )
+
+        assert response.status_code == 204, response.text
+        assert response.content == b""
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_admin_can_delete_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    admin_email, admin_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, admin_email, role="ADMIN")
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = delete_task_request(
+            admin_token,
+            project_id,
+            task_id,
+        )
+
+        assert response.status_code == 204, response.text
+
+    finally:
+        cleanup_test_data(
+            [owner_email, admin_email],
+            [team_id],
+        )
+
+
+def test_member_cannot_delete_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    member_email, member_token = create_test_user_and_login()
+
+    try:
+        add_test_member(owner_token, team_id, member_email, role="MEMBER")
+
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = delete_task_request(
+            member_token,
+            project_id,
+            task_id,
+        )
+
+        assert response.status_code == 403, response.text
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+def test_non_member_cannot_delete_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = delete_task_request(
+            outsider_token,
+            project_id,
+            task_id,
+        )
+
+        assert response.status_code == 404, response.text
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email],
+            [team_id],
+        )
+
+
+def test_cannot_delete_task_from_another_project():
+    owner_email, owner_token, team_id, first_project_id = setup_project()
+
+    try:
+        second_project_id = create_project_for_test(
+            owner_token,
+            team_id,
+        )
+
+        create_response = create_task_request(
+            owner_token,
+            second_project_id,
+        )
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = delete_task_request(
+            owner_token,
+            first_project_id,
+            task_id,
+        )
+
+        assert response.status_code == 404, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_deleting_nonexistent_task_returns_404():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = delete_task_request(
+            owner_token,
+            project_id,
+            999999999,
+        )
+
+        assert response.status_code == 404, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_cannot_delete_task_in_archived_project():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        archive_response = client.post(
+            f"/api/v1/teams/{team_id}/projects/{project_id}/archive",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert archive_response.status_code == 200, archive_response.text
+
+        response = delete_task_request(
+            owner_token,
+            project_id,
+            task_id,
+        )
+
+        assert response.status_code == 409, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_unauthenticated_user_cannot_delete_task():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        response = client.delete(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}"
+        )
+
+        assert response.status_code == 401, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_deleted_task_is_removed_from_database():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201, create_response.text
+
+        task_id = create_response.json()["id"]
+
+        delete_response = delete_task_request(
+            owner_token,
+            project_id,
+            task_id,
+        )
+
+        assert delete_response.status_code == 204, delete_response.text
+
+        with SessionLocal() as db:
+            deleted_task = db.scalar(
+                select(Task).where(Task.id == task_id)
+            )
+
+            assert deleted_task is None
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+

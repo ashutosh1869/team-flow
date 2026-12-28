@@ -1,5 +1,5 @@
-from datetime import datetime
-from sqlalchemy import DateTime,String,func,ForeignKey,Text
+from datetime import datetime,date
+from sqlalchemy import DateTime,String,func,ForeignKey,Text,Date
 from sqlalchemy.orm import Mapped,mapped_column,relationship
 
 from app.db.base import Base
@@ -18,8 +18,12 @@ class Project(Base):
         nullable=True
     )
     team_id: Mapped[int]=mapped_column(
-        ForeignKey("teams.id"),
+        ForeignKey("teams.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    start_date: Mapped[date | None] = mapped_column(
+    Date,
+    nullable=True
     )
     created_at:Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -32,13 +36,28 @@ class Project(Base):
         onupdate=func.now(),
         nullable=False,
     )
+    due_date: Mapped[date | None] = mapped_column(
+        Date,
+        nullable=True
+    )
+    created_by_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"),
+        nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+    String(20),
+    default="ACTIVE",
+    nullable=False
+    )
 
     #ORM relationship
     team: Mapped["Team"] = relationship(
         back_populates="projects"
     )
-    tasks: Mapped["Task"]= relationship(
-        back_populates="projects"
+    tasks: Mapped[list["Task"]]= relationship(
+        back_populates="projects",
+        cascade="all, delete-orphan",
+        passive_deletes=True
     )
 
     

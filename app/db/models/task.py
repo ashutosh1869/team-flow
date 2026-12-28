@@ -47,7 +47,7 @@ class Task(Base):
     )
 
     project_id: Mapped[int] = mapped_column(
-        ForeignKey("projects.id"),
+        ForeignKey("projects.id",ondelete="CASCADE"),
         nullable=False
     )
 
@@ -75,7 +75,9 @@ class Task(Base):
     )
 
     comments: Mapped[list["Comment"]] = relationship(
-    back_populates="tasks"
+    back_populates="tasks",
+    cascade="all, delete-orphan",
+    passive_deletes=True
     )
     assignee: Mapped["User | None"] = relationship(
     back_populates="assigned_tasks"

@@ -1,0 +1,351 @@
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+from datetime import date
+from app.core.exceptions import AppException
+from app.db.models import Project, TeamMembership, Task, User
+from app.schemas.task import TaskCreate,TaskUpdate
+#TODO: add cross-resource rule in update_tasks
+
+def create_task(
+    db: Session,
+    user: User,
+    project_id: int,
+    task_data: TaskCreate
+) -> Task:
+
+    project = db.scalar(
+        select(Project).where(Project.id == project_id)
+    )
+
+    if project is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    membership = db.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == project.team_id,
+            TeamMembership.user_id == user.id
+        )
+    )
+
+    if membership is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    if project.status == "ARCHIVED":
+        raise AppException(
+            message="Cannot create tasks in an archived project",
+            status_code=409
+        )
+    validate_task_due_date(project, task_data.due_date)
+
+    new_task = Task(
+        title=task_data.title,
+        description=task_data.description,
+        status=task_data.status,
+        priority=task_data.priority,
+        due_date=task_data.due_date,
+        project_id=project.id
+    )
+
+    try:
+        db.add(new_task)
+        db.commit()
+        db.refresh(new_task)
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+    return new_task
+
+def get_project_tasks(
+    db: Session,
+    user: User,
+    project_id: int
+) -> list[Task]:
+
+    project = db.scalar(
+        select(Project).where(Project.id == project_id)
+    )
+
+    if project is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    membership = db.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == project.team_id,
+            TeamMembership.user_id == user.id
+        )
+    )
+
+    if membership is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    tasks = db.scalars(
+        select(Task)
+        .where(Task.project_id == project_id)
+        .order_by(Task.created_at.desc())
+    ).all()
+
+    return list(tasks)
+
+
+def get_project_task_by_id(
+    db: Session,
+    user: User,
+    project_id: int,
+    task_id: int
+) -> Task:
+
+    project = db.scalar(
+        select(Project).where(Project.id == project_id)
+    )
+
+    if project is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    membership = db.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == project.team_id,
+            TeamMembership.user_id == user.id
+        )
+    )
+
+    if membership is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    task = db.scalar(
+        select(Task).where(
+            Task.id == task_id,
+            Task.project_id == project_id
+        )
+    )
+
+    if task is None:
+        raise AppException(
+            message="Task not found",
+            status_code=404
+        )
+
+    return task
+
+
+
+def update_project_task(
+    db: Session,
+    user: User,
+    project_id: int,
+    task_id: int,
+    task_data: TaskUpdate,
+) -> Task:
+
+    # 1. Find the project
+    project = db.scalar(
+        select(Project).where(Project.id == project_id)
+    )
+
+    if project is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    # 2. Verify team membership
+    membership = db.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == project.team_id,
+            TeamMembership.user_id == user.id
+        )
+    )
+
+    if membership is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+    # 3. Find task within this project
+    task = db.scalar(
+        select(Task).where(
+            Task.id == task_id,
+            Task.project_id == project_id
+        )
+    )
+
+    if task is None:
+        raise AppException(
+            message="Task not found",
+            status_code=404
+        )
+
+    # 4. Prevent modifications in archived projects
+    if project.status == "ARCHIVED":
+        raise AppException(
+            message="Cannot update tasks in an archived project",
+            status_code=409
+        )
+
+    # 5. Extract only fields explicitly supplied by the client
+    update_data = task_data.model_dump(exclude_unset=True)
+
+    if not update_data:
+        raise AppException(
+            message="At least one field must be provided",
+            status_code=422
+        )
+    if "assignee_id" in update_data:
+        assignee_id = update_data["assignee_id"]
+
+        if assignee_id is not None:
+            validate_task_assignee(
+                db=db,
+                team_id=project.team_id,
+                assignee_id=assignee_id
+            )
+
+    if "due_date" in update_data:
+        validate_task_due_date(
+            project=project,
+            due_date=update_data["due_date"]
+        )
+    # 6. Apply partial update
+    for field, value in update_data.items():
+        setattr(task, field, value)
+
+    # 7. Persist changes
+    try:
+        db.commit()
+        db.refresh(task)
+    except SQLAlchemyError:
+        db.rollback()
+        raise
+
+    return task
+
+def validate_task_assignee(
+    db: Session,
+    team_id: int,
+    assignee_id: int
+) -> None:
+    membership = db.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == team_id,
+            TeamMembership.user_id == assignee_id
+        )
+    )
+
+    if membership is None:
+        raise AppException(
+            message="Assignee must be a member of this team",
+            status_code=422
+        )
+
+def validate_task_due_date(
+    project: Project,
+    due_date: date | None
+) -> None:
+    if due_date is None:
+        return
+
+    if (
+        project.start_date is not None
+        and due_date < project.start_date
+    ):
+        raise AppException(
+            message="Task due date cannot be before project start date",
+            status_code=422
+        )
+
+    if (
+        project.due_date is not None
+        and due_date > project.due_date
+    ):
+        raise AppException(
+            message="Task due date cannot be after project due date",
+            status_code=422
+        )
+
+def delete_project_task(
+    db: Session,
+    user: User,
+    project_id: int,
+    task_id: int,
+) -> None:
+    # 1. Find project
+    project = db.scalar(
+        select(Project).where(Project.id == project_id)
+    )
+
+    if project is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    # 2. Verify team membership
+    membership = db.scalar(
+        select(TeamMembership).where(
+            TeamMembership.team_id == project.team_id,
+            TeamMembership.user_id == user.id
+        )
+    )
+
+    if membership is None:
+        raise AppException(
+            message="Project not found",
+            status_code=404
+        )
+
+    # 3. Find task within the specified project
+    task = db.scalar(
+        select(Task).where(
+            Task.id == task_id,
+            Task.project_id == project_id
+        )
+    )
+
+    if task is None:
+        raise AppException(
+            message="Task not found",
+            status_code=404
+        )
+
+    # 4. Check permissions
+    if membership.role not in ("OWNER", "ADMIN"):
+        raise AppException(
+            message="You do not have permission to delete tasks",
+            status_code=403
+        )
+
+    # 5. Prevent modification of archived projects
+    if project.status == "ARCHIVED":
+        raise AppException(
+            message="Cannot delete tasks in an archived project",
+            status_code=409
+        )
+
+    # 6. Delete task
+    try:
+        db.delete(task)
+        db.commit()
+
+    except SQLAlchemyError:
+        db.rollback()
+        raise

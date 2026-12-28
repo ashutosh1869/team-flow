@@ -19,7 +19,7 @@ class Activity(Base):
     )
 
     team_id: Mapped[int] = mapped_column(
-        ForeignKey("teams.id"),
+        ForeignKey("teams.id",ondelete="CASCADE"),
         nullable=False
     )
 

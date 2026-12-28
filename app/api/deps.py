@@ -13,7 +13,6 @@ from sqlalchemy.orm import Session
 import jwt
 
 from app.db.models import User
-from app.db.session import SessionLocal
 from app.core.security import decode_access_token
 
 bearer_scheme = HTTPBearer(auto_error=False)
