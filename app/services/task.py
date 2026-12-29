@@ -5,6 +5,7 @@ from datetime import date
 from app.core.exceptions import AppException
 from app.db.models import Project, TeamMembership, Task, User
 from app.schemas.task import TaskCreate,TaskUpdate
+from app.services.activity import record_activity
 #TODO: add cross-resource rule in update_tasks
 
 def create_task(
@@ -55,6 +56,20 @@ def create_task(
 
     try:
         db.add(new_task)
+        db.flush()
+
+        record_activity(
+            db,
+            team_id=project.team_id,
+            actor_id=user.id,
+            entity_type="TASK",
+            entity_id=new_task.id,
+            action="TASK_CREATED",
+            metadata={
+                "task_title": new_task.title,
+                "project_id": project.id,
+            },
+        )
         db.commit()
         db.refresh(new_task)
 
@@ -157,7 +172,7 @@ def update_project_task(
     task_data: TaskUpdate,
 ) -> Task:
 
-    # 1. Find the project
+    # 1. Find project
     project = db.scalar(
         select(Project).where(Project.id == project_id)
     )
@@ -165,51 +180,54 @@ def update_project_task(
     if project is None:
         raise AppException(
             message="Project not found",
-            status_code=404
+            status_code=404,
         )
 
     # 2. Verify team membership
     membership = db.scalar(
         select(TeamMembership).where(
             TeamMembership.team_id == project.team_id,
-            TeamMembership.user_id == user.id
+            TeamMembership.user_id == user.id,
         )
     )
 
     if membership is None:
         raise AppException(
             message="Project not found",
-            status_code=404
+            status_code=404,
         )
+
     # 3. Find task within this project
     task = db.scalar(
         select(Task).where(
             Task.id == task_id,
-            Task.project_id == project_id
+            Task.project_id == project_id,
         )
     )
 
     if task is None:
         raise AppException(
             message="Task not found",
-            status_code=404
+            status_code=404,
         )
 
-    # 4. Prevent modifications in archived projects
+    # 4. Reject updates in archived projects
     if project.status == "ARCHIVED":
         raise AppException(
             message="Cannot update tasks in an archived project",
-            status_code=409
+            status_code=409,
         )
 
-    # 5. Extract only fields explicitly supplied by the client
+    # 5. Extract explicitly supplied fields
     update_data = task_data.model_dump(exclude_unset=True)
 
     if not update_data:
         raise AppException(
             message="At least one field must be provided",
-            status_code=422
+            status_code=422,
         )
+
+    # 6. Validate requested changes before applying them
     if "assignee_id" in update_data:
         assignee_id = update_data["assignee_id"]
 
@@ -217,22 +235,90 @@ def update_project_task(
             validate_task_assignee(
                 db=db,
                 team_id=project.team_id,
-                assignee_id=assignee_id
+                assignee_id=assignee_id,
             )
 
     if "due_date" in update_data:
         validate_task_due_date(
             project=project,
-            due_date=update_data["due_date"]
+            due_date=update_data["due_date"],
         )
-    # 6. Apply partial update
+
+    # 7. Capture old values
+    old_values = {
+        field: getattr(task, field)
+        for field in update_data
+    }
+
+    # 8. Apply updates once
     for field, value in update_data.items():
         setattr(task, field, value)
 
-    # 7. Persist changes
+    # 9. Identify actual changes
+    changes = {
+        field: {
+            "old": old_values[field],
+            "new": getattr(task, field),
+        }
+        for field in update_data
+        if old_values[field] != getattr(task, field)
+    }
+
     try:
+        # 10. Record specific status change
+        if "status" in changes:
+            record_activity(
+                db,
+                team_id=project.team_id,
+                actor_id=user.id,
+                entity_type="TASK",
+                entity_id=task.id,
+                action="TASK_STATUS_CHANGED",
+                metadata={
+                    "old_status": changes["status"]["old"],
+                    "new_status": changes["status"]["new"],
+                },
+            )
+
+        # 11. Record assignment or unassignment
+        if "assignee_id" in changes:
+            record_activity(
+                db,
+                team_id=project.team_id,
+                actor_id=user.id,
+                entity_type="TASK",
+                entity_id=task.id,
+                action="TASK_ASSIGNED",
+                metadata={
+                    "old_assignee_id": changes["assignee_id"]["old"],
+                    "new_assignee_id": changes["assignee_id"]["new"],
+                },
+            )
+
+        # 12. Record other meaningful task updates
+        other_changes = {
+            field: change
+            for field, change in changes.items()
+            if field not in ("status", "assignee_id")
+        }
+
+        if other_changes:
+            record_activity(
+                db,
+                team_id=project.team_id,
+                actor_id=user.id,
+                entity_type="TASK",
+                entity_id=task.id,
+                action="TASK_UPDATED",
+                metadata={
+                    "changes": other_changes,
+                },
+            )
+
+        # 13. Commit business update and activities together
         db.commit()
         db.refresh(task)
+
     except SQLAlchemyError:
         db.rollback()
         raise

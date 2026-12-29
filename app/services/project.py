@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from app.core.exceptions import AppException
 from app.db.models import Project, TeamMembership, User
 from app.schemas.project import ProjectCreate,ProjectUpdate
+from app.services.activity import record_activity
 
 
 def create_project(
@@ -48,6 +49,20 @@ def create_project(
 
     try:
         db.add(new_project)
+        db.flush()
+
+        record_activity(
+            db,
+            team_id=new_project.team_id,
+            actor_id=user.id,
+            entity_type="PROJECT",
+            entity_id=new_project.id,
+            action="PROJECT_CREATED",
+            metadata={
+                "project_name": new_project.name,
+            },
+        )
+
         db.commit()
         db.refresh(new_project)
 
@@ -191,9 +206,46 @@ def update_project(
             status_code=422
         )
 
+    
+    old_values = {
+    "name": project.name,
+    "description": project.description,
+    "start_date": project.start_date,
+    "due_date": project.due_date,
+    }
+
+
+
     for field, value in update_data.items():
         setattr(project, field, value)
 
+    
+    new_values = {
+        "name": project.name,
+        "description": project.description,
+        "start_date": project.start_date,
+        "due_date": project.due_date,
+    }
+    changes = {
+        field: {
+            "old": old_values[field],
+            "new": new_values[field],
+        }
+        for field in old_values
+        if old_values[field] != new_values[field]
+    }
+    if changes:
+        record_activity(
+            db,
+            team_id=project.team_id,
+            actor_id=user.id,
+            entity_type="PROJECT",
+            entity_id=project.id,
+            action="PROJECT_UPDATED",
+            metadata={
+                "changes": changes,
+            },
+        )
     try:
         db.commit()
         db.refresh(project)

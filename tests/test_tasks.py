@@ -1518,4 +1518,218 @@ def test_deleted_task_is_removed_from_database():
     finally:
         cleanup_test_data([owner_email], [team_id])
 
+def create_test_task(token, project_id):
+    response = client.post(
+        f"/api/v1/projects/{project_id}/tasks",
+        headers={"Authorization": f"Bearer {token}"},
+        json={
+            "title": "Comment Test Task",
+            "description": "Testing comments",
+        },
+    )
+
+    assert response.status_code == 201
+    return response.json()["id"]
+
+from tests.test_projects import (
+    create_test_user_and_login,
+    create_test_team,
+    create_project_request,
+    add_test_member,
+    cleanup_test_data,
+)
+
+
+def test_owner_can_create_comment():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        project_id = create_project_request(
+            token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(token, project_id)
+
+        response = client.post(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"content": "This task is ready for review"},
+        )
+
+        assert response.status_code == 201
+
+        data = response.json()
+
+        assert data["content"] == "This task is ready for review"
+        assert data["task_id"] == task_id
+        assert data["author_id"] is not None
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_member_can_create_comment():
+    owner_email, owner_token = create_test_user_and_login()
+    member_email, member_token = create_test_user_and_login()
+
+    team_id = create_test_team(owner_token)
+
+    try:
+        add_test_member(
+            owner_token, team_id, member_email, "MEMBER"
+        )
+
+        project_id = create_project_request(
+            owner_token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(owner_token, project_id)
+
+        response = client.post(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {member_token}"},
+            json={"content": "I have started working on this"},
+        )
+
+        assert response.status_code == 201
+        assert response.json()["author_id"] is not None
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email], [team_id]
+        )
+
+
+def test_team_member_can_list_comments():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        project_id = create_project_request(
+            token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(token, project_id)
+
+        for content in ["First comment", "Second comment"]:
+            client.post(
+                f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+                headers={"Authorization": f"Bearer {token}"},
+                json={"content": content},
+            )
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+        assert response.status_code == 200
+        assert len(response.json()) == 2
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_non_member_cannot_create_comment():
+    owner_email, owner_token = create_test_user_and_login()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    team_id = create_test_team(owner_token)
+
+    try:
+        project_id = create_project_request(
+            owner_token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(owner_token, project_id)
+
+        response = client.post(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {outsider_token}"},
+            json={"content": "Unauthorized comment"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email], [team_id]
+        )
+
+
+def test_task_must_belong_to_project():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        project1_id = create_project_request(
+            token, team_id
+        ).json()["id"]
+
+        project2_id = create_project_request(
+            token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(token, project1_id)
+
+        response = client.post(
+            f"/api/v1/projects/{project2_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"content": "Wrong project"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_empty_comment_is_rejected():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        project_id = create_project_request(
+            token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(token, project_id)
+
+        response = client.post(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"content": "   "},
+        )
+
+        assert response.status_code == 422
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_unauthenticated_user_cannot_create_comment():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        project_id = create_project_request(
+            token, team_id
+        ).json()["id"]
+
+        task_id = create_test_task(token, project_id)
+
+        response = client.post(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            json={"content": "No authentication"},
+        )
+
+        assert response.status_code == 401
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+
+
 

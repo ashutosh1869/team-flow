@@ -4,12 +4,20 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_db, get_current_user
 from app.db.models import User
 from app.schemas.task import TaskCreate, TaskResponse,TaskUpdate
+
 from app.services.task import (create_task as create_task_service,
                                         get_project_tasks,
                                             get_project_task_by_id,
                                             update_project_task,
                                             delete_project_task)
-
+from app.schemas.comment import CommentCreate, CommentResponse,CommentUpdate
+from app.services.comment import (
+    create_task_comment,
+    get_task_comments,
+    get_authorized_comment,
+    delete_comment,
+    update_comment
+)
 
 router = APIRouter(
     prefix="/projects",
@@ -105,4 +113,80 @@ def delete_task(
         task_id=task_id
     )
 
+@router.post(
+    "/{project_id}/tasks/{task_id}/comments",
+    response_model=CommentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_comment(
+    project_id: int,
+    task_id: int,
+    payload: CommentCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return create_task_comment(
+        db=db,
+        user=current_user,
+        project_id=project_id,
+        task_id=task_id,
+        payload=payload,
+    )
 
+
+@router.get(
+    "/{project_id}/tasks/{task_id}/comments",
+    response_model=list[CommentResponse],
+)
+def list_comments(
+    project_id: int,
+    task_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return get_task_comments(
+        db=db,
+        user=current_user,
+        project_id=project_id,
+        task_id=task_id,
+    )
+
+@router.patch(
+    "/{project_id}/tasks/{task_id}/comments/{comment_id}",
+    response_model=CommentResponse,
+)
+def edit_comment(
+    project_id: int,
+    task_id: int,
+    comment_id: int,
+    payload: CommentUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    return update_comment(
+        db=db,
+        user=current_user,
+        project_id=project_id,
+        task_id=task_id,
+        comment_id=comment_id,
+        payload=payload,
+    )
+
+@router.delete(
+    "/{project_id}/tasks/{task_id}/comments/{comment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def remove_comment(
+    project_id: int,
+    task_id: int,
+    comment_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    delete_comment(
+        db=db,
+        user=current_user,
+        project_id=project_id,
+        task_id=task_id,
+        comment_id=comment_id,
+    )
