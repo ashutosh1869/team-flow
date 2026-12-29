@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import select,func
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from datetime import date
@@ -6,6 +6,7 @@ from app.core.exceptions import AppException
 from app.db.models import Project, TeamMembership, Task, User
 from app.schemas.task import TaskCreate,TaskUpdate
 from app.services.activity import record_activity
+from app.core.pagination import paginate_query
 #TODO: add cross-resource rule in update_tasks
 
 def create_task(
@@ -82,39 +83,90 @@ def create_task(
 def get_project_tasks(
     db: Session,
     user: User,
-    project_id: int
-) -> list[Task]:
-
+    project_id: int,
+    *,
+    page: int = 1,
+    limit: int = 20,
+    status: str | None = None,
+    priority: str | None = None,
+    assignee_id: int | None = None,
+    unassigned: bool = False,
+    due_date_from: date | None = None,
+    due_date_to: date | None = None,
+):
     project = db.scalar(
         select(Project).where(Project.id == project_id)
     )
 
     if project is None:
         raise AppException(
+            status_code=404,
             message="Project not found",
-            status_code=404
         )
 
     membership = db.scalar(
         select(TeamMembership).where(
             TeamMembership.team_id == project.team_id,
-            TeamMembership.user_id == user.id
+            TeamMembership.user_id == user.id,
         )
     )
 
     if membership is None:
         raise AppException(
+            status_code=404,
             message="Project not found",
-            status_code=404
         )
 
-    tasks = db.scalars(
-        select(Task)
-        .where(Task.project_id == project_id)
-        .order_by(Task.created_at.desc())
-    ).all()
+    if assignee_id is not None and unassigned:
+        raise AppException(
+            status_code=422,
+            message="Cannot combine assignee_id with unassigned=true",
+        )
 
-    return list(tasks)
+    if (
+        due_date_from is not None
+        and due_date_to is not None
+        and due_date_from > due_date_to
+    ):
+        raise AppException(
+            status_code=422,
+            message="due_date_from cannot be after due_date_to",
+        )
+    
+    query = (
+    select(Task)
+    .where(Task.project_id == project_id)
+    
+    )
+    if status is not None:
+        query = query.where(Task.status == status)
+
+    if priority is not None:
+        query = query.where(Task.priority == priority)
+
+    if assignee_id is not None:
+        query = query.where(Task.assignee_id == assignee_id)
+
+    if unassigned:
+        query = query.where(Task.assignee_id.is_(None))
+
+    if due_date_from is not None:
+        query = query.where(Task.due_date >= due_date_from)
+
+    if due_date_to is not None:
+        query = query.where(Task.due_date <= due_date_to)
+
+    query = query.order_by(
+        Task.created_at.desc(),
+        Task.id.desc(),
+    )
+
+    return paginate_query(
+        db,
+        query,
+        page=page,
+        limit=limit,
+    )
 
 
 def get_project_task_by_id(
@@ -310,9 +362,9 @@ def update_project_task(
                 entity_type="TASK",
                 entity_id=task.id,
                 action="TASK_UPDATED",
-                metadata={
+                metadata=({
                     "changes": other_changes,
-                },
+                },)
             )
 
         # 13. Commit business update and activities together

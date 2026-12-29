@@ -1,6 +1,6 @@
 from app.core.config import get_settings
 from collections.abc import Generator
-
+from fastapi import Query
 from app.db.session import SessionLocal
 from fastapi import Depends, HTTPException, status
 from fastapi.security import (
@@ -77,3 +77,15 @@ def get_current_user(
             )
 
         return user
+
+
+
+
+class PaginationParams:
+    def __init__(
+        self,
+        page: int = Query(default=1, ge=1),
+        limit: int = Query(default=20, ge=1, le=100),
+    ):
+        self.page = page
+        self.limit = limit

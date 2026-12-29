@@ -2,6 +2,7 @@ from datetime import date, datetime
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic import model_validator
+from app.schemas.common import PaginatedResponse
 
 
 class TaskCreate(BaseModel):
@@ -55,3 +56,7 @@ class TaskUpdate(BaseModel):
                 raise ValueError(f"{field} cannot be null")
 
         return self
+
+
+
+TaskListResponse = PaginatedResponse[TaskResponse]

@@ -1,8 +1,8 @@
 from uuid import uuid4
-
+from fastapi.encoders import jsonable_encoder
 import pytest
 from sqlalchemy import select
-
+from datetime import date, datetime
 from app.db.models import Task,User
 from app.db.session import SessionLocal
 
@@ -50,10 +50,17 @@ def update_task_request(
     task_id: int,
     payload: dict,
 ):
+    serialized_payload = {
+        key: value.isoformat()
+        if isinstance(value, (date, datetime))
+        else value
+        for key, value in payload.items()
+    }
+
     return client.patch(
         f"/api/v1/projects/{project_id}/tasks/{task_id}",
         headers={"Authorization": f"Bearer {token}"},
-        json=payload,
+        json=serialized_payload,
     )
 
 def setup_project():
@@ -237,6 +244,10 @@ def test_created_task_is_persisted_in_database():
 # PHASE 5 — CHAPTER 5: TASK LISTING AND RETRIEVAL
 # ============================================================
 
+# ============================================================
+# TASK LISTING AND RETRIEVAL
+# ============================================================
+
 
 def test_owner_can_list_project_tasks():
     owner_email, owner_token, team_id, project_id = setup_project()
@@ -259,9 +270,17 @@ def test_owner_can_list_project_tasks():
 
         assert response.status_code == 200, response.text
 
-        tasks = response.json()
-        assert len(tasks) == 2
-        assert all(task["project_id"] == project_id for task in tasks)
+        data = response.json()
+
+        assert len(data["items"]) == 2
+        assert data["total"] == 2
+        assert data["page"] == 1
+        assert data["limit"] == 20
+        assert data["total_pages"] == 1
+        assert all(
+            task["project_id"] == project_id
+            for task in data["items"]
+        )
 
     finally:
         cleanup_test_data([owner_email], [team_id])
@@ -274,7 +293,8 @@ def test_admin_can_list_project_tasks():
     try:
         add_test_member(owner_token, team_id, admin_email, role="ADMIN")
 
-        create_task_request(owner_token, project_id)
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
 
         response = client.get(
             f"/api/v1/projects/{project_id}/tasks",
@@ -282,7 +302,11 @@ def test_admin_can_list_project_tasks():
         )
 
         assert response.status_code == 200, response.text
-        assert len(response.json()) == 1
+
+        data = response.json()
+
+        assert len(data["items"]) == 1
+        assert data["total"] == 1
 
     finally:
         cleanup_test_data([owner_email, admin_email], [team_id])
@@ -295,7 +319,8 @@ def test_member_can_list_project_tasks():
     try:
         add_test_member(owner_token, team_id, member_email, role="MEMBER")
 
-        create_task_request(owner_token, project_id)
+        create_response = create_task_request(owner_token, project_id)
+        assert create_response.status_code == 201
 
         response = client.get(
             f"/api/v1/projects/{project_id}/tasks",
@@ -303,7 +328,11 @@ def test_member_can_list_project_tasks():
         )
 
         assert response.status_code == 200, response.text
-        assert len(response.json()) == 1
+
+        data = response.json()
+
+        assert len(data["items"]) == 1
+        assert data["total"] == 1
 
     finally:
         cleanup_test_data([owner_email, member_email], [team_id])
@@ -318,8 +347,15 @@ def test_empty_project_returns_empty_task_list():
             headers={"Authorization": f"Bearer {owner_token}"},
         )
 
-        assert response.status_code == 200
-        assert response.json() == []
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["items"] == []
+        assert data["total"] == 0
+        assert data["page"] == 1
+        assert data["limit"] == 20
+        assert data["total_pages"] == 0
 
     finally:
         cleanup_test_data([owner_email], [team_id])
@@ -368,6 +404,8 @@ def test_unauthenticated_user_cannot_list_project_tasks():
 
     finally:
         cleanup_test_data([owner_email], [team_id])
+
+
 
 
 def test_owner_can_retrieve_project_task():
@@ -1730,6 +1768,469 @@ def test_unauthenticated_user_cannot_create_comment():
         cleanup_test_data([email], [team_id])
 
 
+def test_task_pagination_returns_first_page():
+    owner_email, owner_token, team_id, project_id = setup_project()
 
+    try:
+        for i in range(5):
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "title": f"Task {i + 1}"},
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?page=1&limit=2",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert len(data["items"]) == 2
+        assert data["total"] == 5
+        assert data["page"] == 1
+        assert data["limit"] == 2
+        assert data["total_pages"] == 3
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+def test_task_pagination_returns_second_page():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for i in range(5):
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "title": f"Task {i + 1}"},
+            )
+            assert response.status_code == 201, response.text
+
+        headers = {"Authorization": f"Bearer {owner_token}"}
+
+        first_response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?page=1&limit=2",
+            headers=headers,
+        )
+
+        second_response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?page=2&limit=2",
+            headers=headers,
+        )
+
+        assert first_response.status_code == 200
+        assert second_response.status_code == 200
+
+        first_ids = {
+            task["id"] for task in first_response.json()["items"]
+        }
+        second_ids = {
+            task["id"] for task in second_response.json()["items"]
+        }
+
+        assert len(second_ids) == 2
+        assert first_ids.isdisjoint(second_ids)
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_pagination_returns_partial_last_page():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for i in range(5):
+            create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "title": f"Task {i + 1}"},
+            )
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?page=3&limit=2",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert len(data["items"]) == 1
+        assert data["total"] == 5
+        assert data["page"] == 3
+        assert data["total_pages"] == 3
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_pagination_returns_empty_items_for_out_of_range_page():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?page=5&limit=2",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["items"] == []
+        assert data["total"] == 1
+        assert data["page"] == 5
+        assert data["total_pages"] == 1
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_pagination_uses_default_values():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["page"] == 1
+        assert data["limit"] == 20
+        assert data["total"] == 1
+        assert len(data["items"]) == 1
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "page=0",
+        "page=-1",
+        "limit=0",
+        "limit=-1",
+        "limit=101",
+    ],
+)
+def test_invalid_task_pagination_parameters_return_422(query):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?{query}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_non_member_cannot_access_paginated_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?page=1&limit=10",
+            headers={"Authorization": f"Bearer {outsider_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email],
+            [team_id],
+        )
+
+
+
+def test_filter_tasks_by_status():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "TODO task",
+            "status": "TODO",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Progress task",
+            "status": "IN_PROGRESS",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Done task",
+            "status": "DONE",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?status=TODO",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total"] == 1
+        assert all(task["status"] == "TODO" for task in data["items"])
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_filter_tasks_by_priority():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "High priority task",
+            "priority": "HIGH",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Low priority task",
+            "priority": "LOW",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?priority=HIGH",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total"] == 1
+        assert all(task["priority"] == "HIGH" for task in data["items"])
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_filter_tasks_by_due_date_range():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Early due task",
+            "due_date": "2027-01-05",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Middle due task",
+            "due_date": "2027-01-15",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Late due task",
+            "due_date": "2027-02-01",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?due_date_from=2027-01-10&due_date_to=2027-01-20",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "Middle due task"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_filter_unassigned_tasks():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Unassigned task",
+        })
+
+        assigned_response = create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Assigned task",
+        })
+
+        member_email, member_token = create_test_user_and_login()
+        add_test_member(owner_token, team_id, member_email, "MEMBER")
+        member_id = get_user_id(member_email)
+
+        task_id = assigned_response.json()["id"]
+
+        update_response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+        assert update_response.status_code == 200
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?unassigned=true",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total"] == 1
+        assert all(task["assignee_id"] is None for task in data["items"])
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+def test_filter_tasks_by_assignee():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        member_email, member_token = create_test_user_and_login()
+        add_test_member(owner_token, team_id, member_email, "MEMBER")
+        member_id = get_user_id(member_email)
+
+        task_response = create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Member assigned task",
+        })
+        task_id = task_response.json()["id"]
+
+        update_response = update_task_request(
+            owner_token,
+            project_id,
+            task_id,
+            {"assignee_id": member_id},
+        )
+        assert update_response.status_code == 200
+
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Another unassigned task",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?assignee_id={member_id}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total"] == 1
+        assert all(
+            task["assignee_id"] == member_id
+            for task in data["items"]
+        )
+
+    finally:
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id],
+        )
+
+
+def test_combined_task_filters_apply_before_pagination():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Matching task one",
+            "status": "TODO",
+            "priority": "HIGH",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Matching task two",
+            "status": "TODO",
+            "priority": "HIGH",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Wrong status task",
+            "status": "DONE",
+            "priority": "HIGH",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Wrong priority task",
+            "status": "TODO",
+            "priority": "LOW",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?status=TODO&priority=HIGH&page=1&limit=1",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200
+        data = response.json()
+
+        assert data["total"] == 2
+        assert len(data["items"]) == 1
+        assert data["page"] == 1
+        assert data["limit"] == 1
+        assert data["total_pages"] == 2
+
+        assert data["items"][0]["status"] == "TODO"
+        assert data["items"][0]["priority"] == "HIGH"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_invalid_task_filter_combinations():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        headers = {"Authorization": f"Bearer {owner_token}"}
+
+        invalid_queries = [
+            "?status=INVALID",
+            "?priority=INVALID",
+            "?assignee_id=0",
+            "?due_date_from=2027-01-20&due_date_to=2027-01-10",
+            "?assignee_id=1&unassigned=true",
+        ]
+
+        for query in invalid_queries:
+            response = client.get(
+                f"/api/v1/projects/{project_id}/tasks{query}",
+                headers=headers,
+            )
+            assert response.status_code == 422, (
+                f"Expected 422 for {query}, got "
+                f"{response.status_code}: {response.text}"
+            )
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
 
 

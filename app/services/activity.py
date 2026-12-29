@@ -2,6 +2,7 @@ from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from app.db.models.activity import Activity
 from app.db.models import TeamMembership
+from fastapi.encoders import jsonable_encoder
 
 def record_activity(
     db,
@@ -19,7 +20,7 @@ def record_activity(
         entity_type=entity_type,
         entity_id=entity_id,
         action=action,
-        activity_metadata=metadata or {},
+        activity_metadata=jsonable_encoder(metadata) or {},
     )
 
     db.add(activity)

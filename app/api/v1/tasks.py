@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, status,Query
 from sqlalchemy.orm import Session
-
+from typing import Literal
+from datetime import date
 from app.api.deps import get_db, get_current_user
 from app.db.models import User
-from app.schemas.task import TaskCreate, TaskResponse,TaskUpdate
-
+from app.schemas.task import TaskCreate, TaskResponse,TaskUpdate,TaskListResponse
+from app.api.deps import PaginationParams
 from app.services.task import (create_task as create_task_service,
                                         get_project_tasks,
                                             get_project_task_by_id,
@@ -14,7 +15,6 @@ from app.schemas.comment import CommentCreate, CommentResponse,CommentUpdate
 from app.services.comment import (
     create_task_comment,
     get_task_comments,
-    get_authorized_comment,
     delete_comment,
     update_comment
 )
@@ -45,17 +45,32 @@ def create_new_task(
 
 @router.get(
     "/{project_id}/tasks",
-    response_model=list[TaskResponse]
+    response_model=TaskListResponse
 )
 def list_project_tasks(
     project_id: int,
+    pagination: PaginationParams = Depends(),
+    status: Literal["TODO", "IN_PROGRESS", "DONE"] | None = None,
+    priority: Literal["LOW", "MEDIUM", "HIGH", "URGENT"] | None = None,
+    assignee_id: int | None = Query(default=None, ge=1),
+    unassigned: bool = False,
+    due_date_from: date | None = None,
+    due_date_to: date | None = None,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    user: User = Depends(get_current_user),
 ):
     return get_project_tasks(
-        db=db,
-        user=current_user,
-        project_id=project_id
+        db,
+        user,
+        project_id,
+        page=pagination.page,
+        limit=pagination.limit,
+        status=status,
+        priority=priority,
+        assignee_id=assignee_id,
+        unassigned=unassigned,
+        due_date_from=due_date_from,
+        due_date_to=due_date_to,
     )
 
 
