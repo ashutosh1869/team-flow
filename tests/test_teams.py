@@ -6,7 +6,7 @@ from sqlalchemy import select
 from app.main import app
 from app.db.session import SessionLocal
 from app.db.models import User, Team, TeamMembership
-
+from app.db.models.activity import Activity
 
 client = TestClient(app)
 
@@ -1291,5 +1291,199 @@ def test_deleting_team_removes_memberships():
     finally:
         cleanup_test_data(emails, team_ids)
 
+
+def test_team_activity_listing_is_paginated_newest_first():
+    owner_email, owner_token = create_test_user_and_login()
+    team_id = create_test_team(owner_token, "Activity Test Team")
+
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(
+                select(User).where(User.email == owner_email)
+            )
+            assert user is not None
+
+            activities = [
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="PROJECT",
+                    entity_id=101,
+                    action="PROJECT_CREATED",
+                    activity_metadata={},
+                ),
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="TASK",
+                    entity_id=201,
+                    action="TASK_CREATED",
+                    activity_metadata={},
+                ),
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="TASK",
+                    entity_id=202,
+                    action="TASK_UPDATED",
+                    activity_metadata={},
+                ),
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="TASK",
+                    entity_id=203,
+                    action="TASK_CREATED",
+                    activity_metadata={},
+                ),
+            ]
+
+            db.add_all(activities)
+            db.commit()
+
+            inserted_ids = [activity.id for activity in activities]
+
+        response = client.get(
+            f"/api/v1/teams/{team_id}/activities",
+            headers={"Authorization": f"Bearer {owner_token}"},
+            params={"page": 1, "limit": 2},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert len(data["items"]) == 2
+        assert data["total"] == 4
+        assert data["page"] == 1
+        assert data["limit"] == 2
+        assert data["total_pages"] == 2
+
+        returned_ids = [item["id"] for item in data["items"]]
+
+        # Newest first, using ID as the deterministic tie-breaker.
+        assert returned_ids == sorted(inserted_ids, reverse=True)[:2]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_team_activity_can_be_filtered_by_action_and_entity_type():
+    owner_email, owner_token = create_test_user_and_login()
+    team_id = create_test_team(owner_token, "Activity Filter Team")
+
+    try:
+        with SessionLocal() as db:
+            user = db.scalar(
+                select(User).where(User.email == owner_email)
+            )
+            assert user is not None
+
+            db.add_all([
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="PROJECT",
+                    entity_id=101,
+                    action="PROJECT_CREATED",
+                    activity_metadata={},
+                ),
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="TASK",
+                    entity_id=201,
+                    action="TASK_CREATED",
+                    activity_metadata={},
+                ),
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="TASK",
+                    entity_id=202,
+                    action="TASK_UPDATED",
+                    activity_metadata={},
+                ),
+                Activity(
+                    team_id=team_id,
+                    actor_id=user.id,
+                    entity_type="TASK",
+                    entity_id=203,
+                    action="TASK_CREATED",
+                    activity_metadata={},
+                ),
+            ])
+
+            db.commit()
+
+        response = client.get(
+            f"/api/v1/teams/{team_id}/activities",
+            headers={"Authorization": f"Bearer {owner_token}"},
+            params={
+                "action": "TASK_CREATED",
+                "entity_type": "TASK",
+            },
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["total"] == 2
+        assert data["total_pages"] == 1
+        assert len(data["items"]) == 2
+
+        assert all(
+            item["action"] == "TASK_CREATED"
+            and item["entity_type"] == "TASK"
+            for item in data["items"]
+        )
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_team_activity_filter_with_no_matches_returns_empty_result():
+    owner_email, owner_token = create_test_user_and_login()
+    team_id = create_test_team(owner_token, "Empty Activity Filter Team")
+
+    try:
+        response = client.get(
+            f"/api/v1/teams/{team_id}/activities",
+            headers={"Authorization": f"Bearer {owner_token}"},
+            params={"action": "TASK_DELETED"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["items"] == []
+        assert data["total"] == 0
+        assert data["total_pages"] == 0
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_non_member_cannot_list_team_activities():
+    owner_email, owner_token = create_test_user_and_login()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    team_id = create_test_team(owner_token, "Private Activity Team")
+
+    try:
+        response = client.get(
+            f"/api/v1/teams/{team_id}/activities",
+            headers={"Authorization": f"Bearer {outsider_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email],
+            [team_id],
+        )
 
 

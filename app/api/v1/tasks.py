@@ -18,6 +18,7 @@ from app.services.comment import (
     delete_comment,
     update_comment
 )
+from app.schemas.common import PaginatedResponse
 
 router = APIRouter(
     prefix="/projects",
@@ -56,6 +57,16 @@ def list_project_tasks(
     unassigned: bool = False,
     due_date_from: date | None = None,
     due_date_to: date | None = None,
+    search: str | None = Query(default=None, max_length=100),
+    sort_by: Literal[
+        "created_at",
+        "updated_at",
+        "due_date",
+        "title",
+        "priority",
+        "status",
+    ] = "created_at",
+    sort_order: Literal["asc", "desc"] = "desc",
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
@@ -71,6 +82,9 @@ def list_project_tasks(
         unassigned=unassigned,
         due_date_from=due_date_from,
         due_date_to=due_date_to,
+        search=search,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
 
 
@@ -151,19 +165,22 @@ def create_comment(
 
 @router.get(
     "/{project_id}/tasks/{task_id}/comments",
-    response_model=list[CommentResponse],
+    response_model=PaginatedResponse[CommentResponse],
 )
 def list_comments(
     project_id: int,
     task_id: int,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    pagination: PaginationParams = Depends(),
 ):
     return get_task_comments(
         db=db,
         user=current_user,
         project_id=project_id,
         task_id=task_id,
+        page=pagination.page,
+        limit=pagination.limit
     )
 
 @router.patch(

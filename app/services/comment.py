@@ -1,7 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
-
+from app.core.pagination  import paginate_query
 from fastapi import HTTPException, status
 
 from app.db.models.project import Project
@@ -103,18 +103,25 @@ def get_task_comments(
     user,
     project_id: int,
     task_id: int,
+    page,
+    limit,
 ):
     _, task = get_authorized_task(
         db, user, project_id, task_id
     )
 
-    comments = db.scalars(
-        select(Comment)
-        .where(Comment.task_id == task.id)
-        .order_by(Comment.created_at.asc(), Comment.id.asc())
-    ).all()
+    query = (
+    select(Comment)
+    .where(Comment.task_id == task.id)
+    .order_by(Comment.created_at.asc(), Comment.id.asc())
+)
 
-    return comments
+    return paginate_query(
+        db,
+        query,
+        page=page,
+        limit=limit,
+    )
 
 def get_authorized_comment(
     db: Session,

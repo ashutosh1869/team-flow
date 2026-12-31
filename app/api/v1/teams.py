@@ -1,7 +1,7 @@
 
 from fastapi import APIRouter, Depends, status,Response,Query
 from sqlalchemy.orm import Session
-
+from app.schemas.common import PaginatedResponse
 from app.api.deps import get_db, get_current_user
 from app.db.models import User
 from app.schemas.team import (TeamCreate,
@@ -19,7 +19,7 @@ from app.services.team import (create_team,
                                 update_team_member_role,
                                 remove_team_member,
                                 delete_team)
-from app.schemas.activity import ActivityListResponse
+from app.schemas.activity import ActivityResponse
 from app.services.activity import get_team_activities
 
 router = APIRouter(
@@ -173,19 +173,23 @@ def delete_team_endpoint(
 
 @router.get(
     "/{team_id}/activities",
-    response_model=ActivityListResponse
+    response_model=PaginatedResponse[ActivityResponse]
 )
 def list_team_activities(
     team_id: int,
     page: int = Query(default=1, ge=1),
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    action: str | None = Query(default=None, min_length=1, max_length=100),
+    entity_type: str | None = Query(default=None, min_length=1, max_length=50),
 ):
     return get_team_activities(
         db=db,
         user=current_user,
         team_id=team_id,
         page=page,
-        limit=limit
+        limit=limit,
+        action=action,
+        entity_type=entity_type
     )

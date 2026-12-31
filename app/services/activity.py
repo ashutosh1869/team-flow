@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 from app.db.models.activity import Activity
 from app.db.models import TeamMembership
 from fastapi.encoders import jsonable_encoder
+from app.core.pagination import paginate_query
 
 def record_activity(
     db,
@@ -35,6 +36,8 @@ def get_team_activities(
     team_id: int,
     page: int = 1,
     limit: int = 20,
+    action: str | None = None,
+    entity_type: str | None = None,
 ):
     membership = db.scalar(
         select(TeamMembership.id).where(
@@ -51,31 +54,22 @@ def get_team_activities(
             detail="Team not found"
         )
 
-    base_query = select(Activity).where(
-        Activity.team_id == team_id
+    query = select(Activity).where(Activity.team_id == team_id)
+
+    if action is not None:
+        query = query.where(Activity.action == action)
+
+    if entity_type is not None:
+        query = query.where(Activity.entity_type == entity_type)
+
+    query = query.order_by(
+        Activity.created_at.desc(),
+        Activity.id.desc(),
     )
 
-    total = db.scalar(
-        select(func.count()).select_from(
-            base_query.subquery()
-        )
+    return paginate_query(
+        db,
+        query,
+        page=page,
+        limit=limit,
     )
-
-    offset = (page - 1) * limit
-
-    activities = db.scalars(
-        base_query
-        .order_by(
-            Activity.created_at.desc(),
-            Activity.id.desc()
-        )
-        .offset(offset)
-        .limit(limit)
-    ).all()
-
-    return {
-        "items": activities,
-        "total": total,
-        "page": page,
-        "limit": limit
-    }

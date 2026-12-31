@@ -22,8 +22,3 @@ class ActivityResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class ActivityListResponse(BaseModel):
-    items: list[ActivityResponse]
-    total: int
-    page: int
-    limit: int

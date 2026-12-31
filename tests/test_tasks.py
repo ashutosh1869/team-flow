@@ -1,5 +1,4 @@
 from uuid import uuid4
-from fastapi.encoders import jsonable_encoder
 import pytest
 from sqlalchemy import select
 from datetime import date, datetime
@@ -1662,8 +1661,15 @@ def test_team_member_can_list_comments():
             headers={"Authorization": f"Bearer {token}"},
         )
 
-        assert response.status_code == 200
-        assert len(response.json()) == 2
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert len(data["items"]) == 2
+        assert data["total"] == 2
+        assert data["page"] == 1
+        assert data["limit"] == 20
+        assert data["total_pages"] == 1
 
     finally:
         cleanup_test_data([email], [team_id])
@@ -2234,3 +2240,552 @@ def test_invalid_task_filter_combinations():
         cleanup_test_data([owner_email], [team_id])
 
 
+
+# ============================================================
+# PHASE 7 — CHAPTER 5: TASK SEARCH
+# ============================================================
+
+
+def test_search_tasks_by_title():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Build authentication module",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Design dashboard",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?search=authentication",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "Build authentication module"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_search_tasks_by_description():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Task one",
+            "description": "Implement secure login functionality",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Task two",
+            "description": "Build the reporting dashboard",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?search=secure login",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "Task one"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_search_is_case_insensitive():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Build Authentication Module",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?search=AUTHENTICATION",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["total"] == 1
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_search_returns_empty_results_when_no_match():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?search=nonexistent",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["items"] == []
+        assert data["total"] == 0
+        assert data["total_pages"] == 0
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_search_combines_with_existing_filters():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Authentication task one",
+            "status": "TODO",
+            "priority": "HIGH",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Authentication task two",
+            "status": "DONE",
+            "priority": "HIGH",
+        })
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Dashboard task",
+            "status": "TODO",
+            "priority": "HIGH",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?search=authentication&status=TODO",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["title"] == "Authentication task one"
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_task_search_is_applied_before_pagination():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for i in range(5):
+            create_task_request(owner_token, project_id, {
+                **TASK_PAYLOAD,
+                "title": f"Authentication task {i + 1}",
+            })
+
+        create_task_request(owner_token, project_id, {
+            **TASK_PAYLOAD,
+            "title": "Dashboard task",
+        })
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?search=authentication&page=1&limit=2",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["total"] == 5
+        assert len(data["items"]) == 2
+        assert data["total_pages"] == 3
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_search_parameter_cannot_exceed_maximum_length():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        long_search = "a" * 101
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?search={long_search}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+
+
+# ============================================================
+# TASK SORTING TESTS
+# ============================================================
+
+
+def test_sort_tasks_by_title_ascending():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for title in ["Zebra task", "Alpha task", "Middle task"]:
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "title": title},
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?sort_by=title&sort_order=asc",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        titles = [
+            task["title"]
+            for task in response.json()["items"]
+        ]
+
+        assert titles == ["Alpha task", "Middle task", "Zebra task"]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_sort_tasks_by_title_descending():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for title in ["Alpha task", "Middle task", "Zebra task"]:
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "title": title},
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?sort_by=title&sort_order=desc",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        titles = [
+            task["title"]
+            for task in response.json()["items"]
+        ]
+
+        assert titles == ["Zebra task", "Middle task", "Alpha task"]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_sort_tasks_by_priority_ascending():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for priority in ["LOW", "URGENT", "MEDIUM", "HIGH"]:
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "priority": priority},
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?sort_by=priority&sort_order=asc",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        priorities = [
+            task["priority"]
+            for task in response.json()["items"]
+        ]
+
+        assert priorities == ["URGENT", "HIGH", "MEDIUM", "LOW"]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_sort_tasks_by_status_ascending():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for status in ["DONE", "TODO", "IN_PROGRESS"]:
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "status": status},
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?sort_by=status&sort_order=asc",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        statuses = [
+            task["status"]
+            for task in response.json()["items"]
+        ]
+
+        assert statuses == ["TODO", "IN_PROGRESS", "DONE"]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_sort_tasks_by_due_date_ascending_with_nulls_last():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        tasks = [
+            ("Late task", "2027-02-10"),
+            ("Early task", "2027-01-15"),
+            ("No due date", None),
+        ]
+
+        for title, due_date in tasks:
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {
+                    **TASK_PAYLOAD,
+                    "title": title,
+                    "due_date": due_date,
+                },
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?sort_by=due_date&sort_order=asc",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        titles = [
+            task["title"]
+            for task in response.json()["items"]
+        ]
+
+        assert titles == [
+            "Early task",
+            "Late task",
+            "No due date",
+        ]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_sorting_combines_with_search_and_pagination():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        for title in [
+            "Authentication Z",
+            "Authentication A",
+            "Authentication M",
+            "Dashboard",
+        ]:
+            response = create_task_request(
+                owner_token,
+                project_id,
+                {**TASK_PAYLOAD, "title": title},
+            )
+            assert response.status_code == 201, response.text
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks"
+            "?search=authentication"
+            "&sort_by=title"
+            "&sort_order=asc"
+            "&page=1"
+            "&limit=2",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+        data = response.json()
+
+        assert data["total"] == 3
+        assert data["total_pages"] == 2
+
+        titles = [
+            task["title"]
+            for task in data["items"]
+        ]
+
+        assert titles == [
+            "Authentication A",
+            "Authentication M",
+        ]
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "sort_by=invalid_column",
+        "sort_order=invalid_order",
+    ],
+)
+def test_invalid_sort_parameters_return_422(query):
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks?{query}",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 422, response.text
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+
+
+
+def test_comment_listing_is_paginated_oldest_first():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        task_id = create_test_task(owner_token, project_id)
+
+        contents = [
+            "First comment",
+            "Second comment",
+            "Third comment",
+            "Fourth comment",
+            "Fifth comment",
+        ]
+
+        for content in contents:
+            response = client.post(
+                f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+                headers={"Authorization": f"Bearer {owner_token}"},
+                json={"content": content},
+            )
+            assert response.status_code == 201, response.text
+
+        page_one = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {owner_token}"},
+            params={"page": 1, "limit": 2},
+        )
+
+        page_two = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {owner_token}"},
+            params={"page": 2, "limit": 2},
+        )
+
+        page_three = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {owner_token}"},
+            params={"page": 3, "limit": 2},
+        )
+
+        for response in [page_one, page_two, page_three]:
+            assert response.status_code == 200, response.text
+
+        first_data = page_one.json()
+        second_data = page_two.json()
+        third_data = page_three.json()
+
+        assert [item["content"] for item in first_data["items"]] == contents[:2]
+        assert [item["content"] for item in second_data["items"]] == contents[2:4]
+        assert [item["content"] for item in third_data["items"]] == contents[4:]
+
+        assert first_data["total"] == 5
+        assert first_data["total_pages"] == 3
+        assert first_data["page"] == 1
+        assert first_data["limit"] == 2
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_empty_comment_listing_returns_empty_paginated_response():
+    owner_email, owner_token, team_id, project_id = setup_project()
+
+    try:
+        task_id = create_test_task(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {owner_token}"},
+        )
+
+        assert response.status_code == 200, response.text
+
+        data = response.json()
+
+        assert data["items"] == []
+        assert data["total"] == 0
+        assert data["page"] == 1
+        assert data["limit"] == 20
+        assert data["total_pages"] == 0
+
+    finally:
+        cleanup_test_data([owner_email], [team_id])
+
+
+def test_non_member_cannot_list_comments():
+    owner_email, owner_token, team_id, project_id = setup_project()
+    outsider_email, outsider_token = create_test_user_and_login()
+
+    try:
+        task_id = create_test_task(owner_token, project_id)
+
+        response = client.get(
+            f"/api/v1/projects/{project_id}/tasks/{task_id}/comments",
+            headers={"Authorization": f"Bearer {outsider_token}"},
+        )
+
+        assert response.status_code == 404
+
+    finally:
+        cleanup_test_data(
+            [owner_email, outsider_email],
+            [team_id],
+        )

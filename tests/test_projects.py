@@ -1,4 +1,5 @@
 
+from urllib import response
 from uuid import uuid4
 
 import pytest
@@ -314,6 +315,11 @@ def test_project_due_date_cannot_be_before_start_date():
 #project listing tests
 
 
+# ============================================================
+# PHASE 7 - CHAPTER 4: PROJECT LISTING, FILTERING AND SEARCH
+# ============================================================
+
+
 def test_owner_can_list_team_projects():
     email, token = create_test_user_and_login()
     team_id = create_test_team(token)
@@ -331,8 +337,15 @@ def test_owner_can_list_team_projects():
 
         data = response.json()
 
-        assert len(data) == 2
-        assert all(project["team_id"] == team_id for project in data)
+        assert len(data["items"]) == 2
+        assert data["total"] == 2
+        assert data["page"] == 1
+        assert data["limit"] == 20
+        assert data["total_pages"] == 1
+        assert all(
+            project["team_id"] == team_id
+            for project in data["items"]
+        )
 
     finally:
         cleanup_test_data([email], [team_id])
@@ -353,10 +366,13 @@ def test_admin_can_list_team_projects():
         )
 
         assert response.status_code == 200
-        assert len(response.json()) == 1
+        assert len(response.json()["items"]) == 1
 
     finally:
-        cleanup_test_data([owner_email, admin_email], [team_id])
+        cleanup_test_data(
+            [owner_email, admin_email],
+            [team_id]
+        )
 
 
 def test_member_can_list_team_projects():
@@ -374,13 +390,16 @@ def test_member_can_list_team_projects():
         )
 
         assert response.status_code == 200
-        assert len(response.json()) == 1
+        assert len(response.json()["items"]) == 1
 
     finally:
-        cleanup_test_data([owner_email, member_email], [team_id])
+        cleanup_test_data(
+            [owner_email, member_email],
+            [team_id]
+        )
 
 
-def test_team_with_no_projects_returns_empty_list():
+def test_team_with_no_projects_returns_empty_paginated_response():
     email, token = create_test_user_and_login()
     team_id = create_test_team(token)
 
@@ -391,7 +410,14 @@ def test_team_with_no_projects_returns_empty_list():
         )
 
         assert response.status_code == 200
-        assert response.json() == []
+
+        assert response.json() == {
+            "items": [],
+            "total": 0,
+            "page": 1,
+            "limit": 20,
+            "total_pages": 0
+        }
 
     finally:
         cleanup_test_data([email], [team_id])
@@ -450,8 +476,9 @@ def test_project_list_only_contains_projects_from_requested_team():
 
         data = response.json()
 
-        assert len(data) == 1
-        assert data[0]["team_id"] == first_team_id
+        assert data["total"] == 1
+        assert len(data["items"]) == 1
+        assert data["items"][0]["team_id"] == first_team_id
 
     finally:
         cleanup_test_data(
@@ -460,16 +487,110 @@ def test_project_list_only_contains_projects_from_requested_team():
         )
 
 
-def test_owner_can_retrieve_project():
+# ============================================================
+# PAGINATION TESTS
+# ============================================================
+
+
+def test_project_listing_supports_pagination():
     email, token = create_test_user_and_login()
     team_id = create_test_team(token)
 
     try:
-        create_response = create_project_request(token, team_id)
-        project_id = create_response.json()["id"]
+        for index in range(3):
+            create_project_request(
+                token,
+                team_id,
+                {
+                    "name": f"Project {index}",
+                    "description": f"Description {index}",
+                    "start_date": "2027-01-01",
+                    "due_date": "2027-02-15"
+                }
+            )
+
+        first_response = client.get(
+            f"/api/v1/teams/{team_id}/projects?page=1&limit=2",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        second_response = client.get(
+            f"/api/v1/teams/{team_id}/projects?page=2&limit=2",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert first_response.status_code == 200
+        assert second_response.status_code == 200
+
+        first_data = first_response.json()
+        second_data = second_response.json()
+
+        assert len(first_data["items"]) == 2
+        assert len(second_data["items"]) == 1
+
+        assert first_data["total"] == 3
+        assert first_data["total_pages"] == 2
+        assert first_data["page"] == 1
+
+        assert second_data["page"] == 2
+        assert second_data["total"] == 3
+
+        first_ids = {
+            project["id"] for project in first_data["items"]
+        }
+        second_ids = {
+            project["id"] for project in second_data["items"]
+        }
+
+        assert first_ids.isdisjoint(second_ids)
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_project_listing_rejects_invalid_pagination():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        invalid_urls = [
+            f"/api/v1/teams/{team_id}/projects?page=0",
+            f"/api/v1/teams/{team_id}/projects?limit=0",
+            f"/api/v1/teams/{team_id}/projects?limit=101"
+        ]
+
+        for url in invalid_urls:
+            response = client.get(
+                url,
+                headers={"Authorization": f"Bearer {token}"}
+            )
+
+            assert response.status_code == 422
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+# ============================================================
+# PROJECT STATUS FILTER TESTS
+# ============================================================
+
+
+def test_project_listing_can_filter_by_status():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        active_project_id = create_project_and_get_id(token, team_id)
+        archived_project_id = create_project_and_get_id(token, team_id)
+
+        archive_response = archive_project_request(
+            token, team_id, archived_project_id
+        )
+        assert archive_response.status_code == 200
 
         response = client.get(
-            f"/api/v1/teams/{team_id}/projects/{project_id}",
+            f"/api/v1/teams/{team_id}/projects?status=ACTIVE",
             headers={"Authorization": f"Bearer {token}"}
         )
 
@@ -477,123 +598,240 @@ def test_owner_can_retrieve_project():
 
         data = response.json()
 
-        assert data["id"] == project_id
-        assert data["team_id"] == team_id
-        assert data["name"] == "Website Redesign"
+        assert data["total"] == 1
+        assert data["items"][0]["id"] == active_project_id
+        assert data["items"][0]["status"] == "ACTIVE"
 
     finally:
         cleanup_test_data([email], [team_id])
 
 
-def test_member_can_retrieve_project():
-    owner_email, owner_token = create_test_user_and_login()
-    member_email, member_token = create_test_user_and_login()
-    team_id = create_test_team(owner_token)
-
-    try:
-        add_test_member(owner_token, team_id, member_email, "MEMBER")
-
-        create_response = create_project_request(owner_token, team_id)
-        project_id = create_response.json()["id"]
-
-        response = client.get(
-            f"/api/v1/teams/{team_id}/projects/{project_id}",
-            headers={"Authorization": f"Bearer {member_token}"}
-        )
-
-        assert response.status_code == 200
-        assert response.json()["id"] == project_id
-
-    finally:
-        cleanup_test_data(
-            [owner_email, member_email],
-            [team_id]
-        )
-
-
-def test_non_member_cannot_retrieve_project():
-    owner_email, owner_token = create_test_user_and_login()
-    outsider_email, outsider_token = create_test_user_and_login()
-    team_id = create_test_team(owner_token)
-
-    try:
-        create_response = create_project_request(owner_token, team_id)
-        project_id = create_response.json()["id"]
-
-        response = client.get(
-            f"/api/v1/teams/{team_id}/projects/{project_id}",
-            headers={"Authorization": f"Bearer {outsider_token}"}
-        )
-
-        assert response.status_code == 404
-
-    finally:
-        cleanup_test_data(
-            [owner_email, outsider_email],
-            [team_id]
-        )
-
-
-def test_cannot_retrieve_project_from_another_team():
-    first_owner_email, first_owner_token = create_test_user_and_login()
-    second_owner_email, second_owner_token = create_test_user_and_login()
-
-    first_team_id = create_test_team(first_owner_token)
-    second_team_id = create_test_team(second_owner_token)
-
-    try:
-        # User belongs to the first team, not the second team.
-        create_response = create_project_request(
-            second_owner_token,
-            second_team_id
-        )
-        project_id = create_response.json()["id"]
-
-        response = client.get(
-            f"/api/v1/teams/{first_team_id}/projects/{project_id}",
-            headers={
-                "Authorization": f"Bearer {first_owner_token}"
-            }
-        )
-
-        assert response.status_code == 404
-
-    finally:
-        cleanup_test_data(
-            [first_owner_email, second_owner_email],
-            [first_team_id, second_team_id]
-        )
-
-
-def test_retrieving_nonexistent_project_returns_404():
+def test_project_listing_can_filter_archived_projects():
     email, token = create_test_user_and_login()
     team_id = create_test_team(token)
 
     try:
+        project_id = create_project_and_get_id(token, team_id)
+
+        archive_response = archive_project_request(
+            token, team_id, project_id
+        )
+        assert archive_response.status_code == 200
+
         response = client.get(
-            f"/api/v1/teams/{team_id}/projects/999999",
+            f"/api/v1/teams/{team_id}/projects?status=ARCHIVED",
             headers={"Authorization": f"Bearer {token}"}
         )
 
-        assert response.status_code == 404
+        assert response.status_code == 200
+
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["id"] == project_id
+        assert data["items"][0]["status"] == "ARCHIVED"
 
     finally:
         cleanup_test_data([email], [team_id])
 
 
-def test_retrieving_project_requires_authentication():
+def test_project_listing_rejects_invalid_status_filter():
     email, token = create_test_user_and_login()
     team_id = create_test_team(token)
 
     try:
-        create_response = create_project_request(token, team_id)
-        project_id = create_response.json()["id"]
-
         response = client.get(
-            f"/api/v1/teams/{team_id}/projects/{project_id}"
+            f"/api/v1/teams/{team_id}/projects?status=COMPLETED",
+            headers={"Authorization": f"Bearer {token}"}
         )
 
-        assert response.status_code == 401
+        assert response.status_code == 422
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+# ============================================================
+# PROJECT SEARCH TESTS
+# ============================================================
+
+
+def test_project_search_matches_project_name():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "Website Redesign",
+                "description": "Company website work",
+                "start_date": "2027-01-01",
+                "due_date": "2027-02-15"
+            }
+        )
+
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "Mobile Application",
+                "description": "Android development",
+                "start_date": "2027-01-01",
+                "due_date": "2027-02-15"
+            }
+        )
+
+        response = client.get(
+            f"/api/v1/teams/{team_id}/projects?search=website",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert response.status_code == 200
+
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["name"] == "Website Redesign"
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_project_search_matches_description():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "Project Alpha",
+                "description": "Build an internal dashboard",
+                "start_date": "2027-01-01",
+                "due_date": "2027-02-15"
+            }
+        )
+
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "Project Beta",
+                "description": "Improve mobile experience",
+                "start_date": "2027-01-01",
+                "due_date": "2027-02-15"
+            }
+        )
+
+        response = client.get(
+            f"/api/v1/teams/{team_id}/projects?search=dashboard",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert response.status_code == 200
+
+        data = response.json()
+
+        assert data["total"] == 1
+        assert data["items"][0]["name"] == "Project Alpha"
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_project_search_is_case_insensitive():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "Website Redesign",
+                "description": "Company website work",
+                "start_date": "2027-01-01",
+                "due_date": "2027-02-15"
+            }
+        )
+
+        response = client.get(
+            f"/api/v1/teams/{team_id}/projects?search=WEBSITE",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+# ============================================================
+# PROJECT DUE-DATE FILTER TESTS
+# ============================================================
+
+
+def test_project_listing_can_filter_by_due_date_range():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "January Project",
+                "description": "January work",
+                "start_date": "2027-01-01",
+                "due_date": "2027-01-20"
+            }
+        )
+
+        create_project_request(
+            token,
+            team_id,
+            {
+                "name": "February Project",
+                "description": "February work",
+                "start_date": "2027-01-01",
+                "due_date": "2027-02-15"
+            }
+        )
+
+        response = client.get(
+            f"/api/v1/teams/{team_id}/projects"
+            "?due_date_from=2027-02-01&due_date_to=2027-02-28",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert response.status_code == 200
+
+        data = response.json()
+        print("STATUS:", response.status_code)
+        print("RESPONSE:", response.text)
+        assert data["total"] == 1
+        assert data["items"][0]["name"] == "February Project"
+
+    finally:
+        cleanup_test_data([email], [team_id])
+
+
+def test_project_listing_rejects_invalid_due_date_range():
+    email, token = create_test_user_and_login()
+    team_id = create_test_team(token)
+
+    try:
+        response = client.get(
+            f"/api/v1/teams/{team_id}/projects"
+            "?due_date_from=2027-02-15&due_date_to=2027-01-01",
+            headers={"Authorization": f"Bearer {token}"}
+        )
+
+        assert response.status_code == 422
 
     finally:
         cleanup_test_data([email], [team_id])

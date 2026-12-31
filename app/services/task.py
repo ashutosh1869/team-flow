@@ -1,4 +1,4 @@
-from sqlalchemy import select,func
+from sqlalchemy import select,func,or_,case
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from datetime import date
@@ -93,6 +93,9 @@ def get_project_tasks(
     unassigned: bool = False,
     due_date_from: date | None = None,
     due_date_to: date | None = None,
+    search: str | None = None,
+    sort_by: str = "created_at",
+    sort_order: str = "desc",
 ):
     project = db.scalar(
         select(Project).where(Project.id == project_id)
@@ -132,6 +135,24 @@ def get_project_tasks(
             status_code=422,
             message="due_date_from cannot be after due_date_to",
         )
+
+    sort_columns = {
+        "created_at": Task.created_at,
+        "updated_at": Task.updated_at,
+        "due_date": Task.due_date,
+        "title": Task.title,
+        "priority":case(
+        (Task.priority == "URGENT", 1),
+        (Task.priority == "HIGH", 2),
+        (Task.priority == "MEDIUM", 3),
+        (Task.priority == "LOW", 4),
+    ),
+        "status": case(
+        (Task.status == "TODO", 1),
+        (Task.status == "IN_PROGRESS", 2),
+        (Task.status == "DONE", 3),
+    ),
+    }
     
     query = (
     select(Task)
@@ -156,10 +177,31 @@ def get_project_tasks(
     if due_date_to is not None:
         query = query.where(Task.due_date <= due_date_to)
 
-    query = query.order_by(
-        Task.created_at.desc(),
-        Task.id.desc(),
-    )
+    if search and search.strip():
+        search_pattern = f"%{search.strip()}%"
+
+        query = query.where(
+            or_(
+                Task.title.ilike(search_pattern),
+                Task.description.ilike(search_pattern),
+            )
+        )
+
+    sort_column = sort_columns[sort_by]
+
+    if sort_order == "asc":
+        query = query.order_by(
+            sort_column.asc().nulls_last(),
+            Task.id.asc(),
+        )
+    else:
+        query = query.order_by(
+            sort_column.desc().nulls_last(),
+            Task.id.desc(),
+        )
+    
+
+    
 
     return paginate_query(
         db,
