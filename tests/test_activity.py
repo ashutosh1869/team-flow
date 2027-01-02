@@ -179,7 +179,9 @@ def test_task_title_update_records_task_updated_activity():
             entity_id=task_id,
             action="TASK_UPDATED",
         )
-
+        print("\nACTIVITY TYPE:", type(activities[0]))
+        print("METADATA TYPE:", type(activities[0].activity_metadata))
+        print("METADATA VALUE:", repr(activities[0].activity_metadata))
         assert len(activities) == 1
 
         changes = activities[0].activity_metadata["changes"]

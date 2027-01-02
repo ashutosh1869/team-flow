@@ -20,6 +20,7 @@ class Project(Base):
     team_id: Mapped[int]=mapped_column(
         ForeignKey("teams.id", ondelete="CASCADE"),
         nullable=False,
+        index=True
     )
     start_date: Mapped[date | None] = mapped_column(
     Date,

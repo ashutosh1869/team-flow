@@ -1,5 +1,9 @@
 
+from sqlalchemy import select
 import pytest
+from app.db.session import SessionLocal
+from app.db.models import User
+from app.services.comment import get_authorized_task
 
 from tests.test_projects import (
     client,
@@ -9,7 +13,32 @@ from tests.test_projects import (
     add_test_member,
     cleanup_test_data,
 )
+def test_authorized_task_uses_two_queries(
+    comment_context,
+    query_counter,
+):
+    context = comment_context
 
+    with SessionLocal() as db:
+        user = db.scalar(
+            select(User).where(
+                User.email == context["owner_email"]
+            )
+        )
+
+        with query_counter() as statements:
+            project, task, membership = get_authorized_task(
+                db=db,
+                user=user,
+                project_id=context["project_id"],
+                task_id=context["task_id"],
+            )
+
+        assert project.id == context["project_id"]
+        assert task.id == context["task_id"]
+        assert membership.user_id == user.id
+
+    assert len(statements) == 2
 
 def auth_headers(token):
     return {"Authorization": f"Bearer {token}"}
@@ -163,9 +192,10 @@ def test_team_member_can_list_comments(comment_context):
 
     assert response.status_code == 200
     data = response.json()
-
-    assert len(data) == 1
-    assert data[0]["content"] == "First comment"
+    print(data)
+    assert len(data["items"]) == 1
+    assert data["total"] == 1
+    assert data["items"][0]["content"] == "First comment"
 
 
 def test_list_comments_returns_empty_list_when_no_comments_exist(
@@ -182,7 +212,8 @@ def test_list_comments_returns_empty_list_when_no_comments_exist(
     )
 
     assert response.status_code == 200
-    assert response.json() == []
+    assert response.json()["items"] == []
+    assert response.json()["total"] == 0
 
 
 def test_non_member_cannot_create_comment(comment_context):
@@ -326,7 +357,7 @@ def test_can_list_comments_on_archived_project(comment_context):
     )
 
     assert response.status_code == 200
-    assert len(response.json()) == 1
+    assert len(response.json()["items"]) == 1
 
 
 # ============================================================
@@ -391,9 +422,9 @@ def test_author_can_delete_own_comment(comment_context):
 
     assert list_response.status_code == 200
     assert all(
-        comment["id"] != comment_id
-        for comment in list_response.json()
-    )
+    comment["id"] != comment_id
+    for comment in list_response.json()["items"]
+)
 
 
 def test_member_can_edit_own_comment(comment_context):

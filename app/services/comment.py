@@ -14,36 +14,30 @@ from app.db.models.user import User
 
 def get_authorized_task(
     db: Session,
-    user,
+    user: User,
     project_id: int,
     task_id: int,
 ):
-    # 1. Find project
-    project = db.scalar(
-        select(Project).where(Project.id == project_id)
-    )
-
-    if project is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Project not found",
+    result = db.execute(
+        select(Project, TeamMembership)
+        .join(
+            TeamMembership,
+            TeamMembership.team_id == Project.team_id,
         )
-
-    # 2. Verify team membership
-    membership = db.scalar(
-        select(TeamMembership).where(
-            TeamMembership.team_id == project.team_id,
+        .where(
+            Project.id == project_id,
             TeamMembership.user_id == user.id,
         )
-    )
+    ).first()
 
-    if membership is None:
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Project not found",
         )
 
-    # 3. Verify task belongs to this project
+    project, membership = result
+
     task = db.scalar(
         select(Task).where(
             Task.id == task_id,
@@ -57,7 +51,7 @@ def get_authorized_task(
             detail="Task not found",
         )
 
-    return project, task
+    return project, task, membership
 
 
 def create_task_comment(
@@ -67,7 +61,7 @@ def create_task_comment(
     task_id: int,
     payload: CommentCreate,
 ):
-    project, task = get_authorized_task(
+    project, task,_ = get_authorized_task(
         db, user, project_id, task_id
     )
 
@@ -106,7 +100,7 @@ def get_task_comments(
     page,
     limit,
 ):
-    _, task = get_authorized_task(
+    _, task,_ = get_authorized_task(
         db, user, project_id, task_id
     )
 
@@ -130,7 +124,7 @@ def get_authorized_comment(
     task_id: int,
     comment_id: int,
 ):
-    project, task = get_authorized_task(
+    project, task,membership= get_authorized_task(
         db=db,
         user=user,
         project_id=project_id,
@@ -150,12 +144,6 @@ def get_authorized_comment(
             detail="Comment not found",
         )
 
-    membership = db.scalar(
-        select(TeamMembership).where(
-            TeamMembership.team_id == project.team_id,
-            TeamMembership.user_id == user.id,
-        )
-    )
 
     return project, comment, membership
 

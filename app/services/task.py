@@ -218,28 +218,26 @@ def get_project_task_by_id(
     task_id: int
 ) -> Task:
 
-    project = db.scalar(
-        select(Project).where(Project.id == project_id)
+    result = db.execute(
+    select(Project, TeamMembership)
+    .join(
+        TeamMembership,
+        TeamMembership.team_id == Project.team_id,
     )
+    .where(
+        Project.id == project_id,
+        TeamMembership.user_id == user.id,
+    )
+    ).first()
 
-    if project is None:
+    if result is None:
         raise AppException(
             message="Project not found",
-            status_code=404
+            status_code=404,
         )
 
-    membership = db.scalar(
-        select(TeamMembership).where(
-            TeamMembership.team_id == project.team_id,
-            TeamMembership.user_id == user.id
-        )
-    )
+    project, membership = result
 
-    if membership is None:
-        raise AppException(
-            message="Project not found",
-            status_code=404
-        )
 
     task = db.scalar(
         select(Task).where(
@@ -404,9 +402,9 @@ def update_project_task(
                 entity_type="TASK",
                 entity_id=task.id,
                 action="TASK_UPDATED",
-                metadata=({
+                metadata={
                     "changes": other_changes,
-                },)
+                },
             )
 
         # 13. Commit business update and activities together

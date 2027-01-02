@@ -20,7 +20,8 @@ class Comment(Base):
 
     task_id: Mapped[int] = mapped_column(
         ForeignKey("tasks.id",ondelete="CASCADE"),
-        nullable=False
+        nullable=False,
+        index=True
     )
 
     author_id: Mapped[int] = mapped_column(

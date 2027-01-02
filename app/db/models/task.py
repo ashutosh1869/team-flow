@@ -48,12 +48,14 @@ class Task(Base):
 
     project_id: Mapped[int] = mapped_column(
         ForeignKey("projects.id",ondelete="CASCADE"),
-        nullable=False
+        nullable=False,
+        index=True
     )
 
     assignee_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id"),
-        nullable=True
+        nullable=True,
+        index= True
     )
 
     created_at: Mapped[datetime] = mapped_column(
